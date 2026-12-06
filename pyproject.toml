@@ -33,7 +33,7 @@ dependencies = [
     "httpx>=0.23.1,<1",
     # anyio is already an httpx dependency; the SDK uses it to sleep (asyncio and trio) and to
     # keep file I/O off the event loop.
-    "anyio>=3.0",
+    "anyio>=3.1",
     # pydantic-core ships wheels per Python version: the first pydantic that has one for each.
     # Without a wheel pip tries to build Rust from source.
     "pydantic>=2.6,<3; python_version < '3.13'",

@@ -4,6 +4,36 @@ All notable changes to this project are documented here. The project follows
 [Semantic Versioning](https://semver.org/); while the version is 0.x, a minor
 release may change the API and a patch release never does.
 
+## 0.15.0 — 2026-12-06
+
+- **Fixed:** after a `fork()` (gunicorn `--preload`, uWSGI, Celery prefork, `multiprocessing`) a
+  client the SDK owns builds a new HTTP client in the child. Before, parent and child shared one
+  keep-alive socket and could read each other's responses. A client built around your own
+  `http_client` is refused in the child with `ConfigurationError`: create it after the fork. On
+  macOS the rebuilt client does not read proxy settings.
+- **Fixed:** an `AsyncProofAge` reused across `asyncio.run()` calls (Lambda, Celery, Django
+  `async_to_sync`) no longer raises `Event loop is closed`: an owned client rebuilds itself on a new
+  loop; a supplied `httpx.AsyncClient` used on a second loop raises `ConfigurationError`. One
+  client per event loop.
+- **Fixed:** retries sleep with `anyio`, so they work under trio.
+- **Fixed:** `ProofAge()` under Pyodide / Cloudflare Python Workers raises a `ConfigurationError`
+  that says to use `AsyncProofAge`, instead of an `AttributeError`.
+- **Fixed:** `PROOFAGE_WEBHOOK_TOLERANCE` that is not a number raises `WebhookVerificationError`
+  `CONFIGURATION_ERROR`; NaN, negative or (from the environment) infinite values fall back to 300
+  seconds, so the timestamp check is never switched off by accident (an explicit `tolerance=inf`
+  still means no limit). A signature header that is not a string, or is repeated, is
+  `INVALID_SIGNATURE`.
+- **Changed:** the async client reads and writes files (`upload_media(file=<path>)`,
+  `download_media_to`) in a worker thread, not on the event loop.
+- **Changed:** `httpx>=0.23.1` (installs next to python-telegram-bot 20.x), `anyio>=3.1`, and
+  per-Python Pydantic floors, because older ones have no wheels: 2.9 on Python 3.13, 2.12 on 3.14,
+  2.14 on 3.15. Python 3.15 is supported. README: Pydantic v2 is required, plus new "Where it
+  runs" and "Serverless" sections. The Flask decorator documents that it takes sync views only.
+- **Tested:** CI installs only the built wheel in Alpine (3.10, 3.15), Linux arm64, Windows, macOS,
+  free-threaded 3.14t, the AWS Lambda image and Pyodide, and runs the golden vectors, signed sync
+  and async requests against a server that re-checks each signature, and the fork, event-loop and
+  trio regressions.
+
 ## 0.14.0 — 2026-11-21
 
 - **Added:** every signed request now carries `X-Timestamp` (Unix seconds) and the signature covers

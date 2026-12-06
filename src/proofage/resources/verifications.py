@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
+import anyio
 import httpx
 
 from .._transport import resolve_idempotency_key
@@ -49,6 +50,17 @@ def _media_path(verification_id: str, media_id: str) -> str:
 
 def _temporary_sibling(target: Path) -> tuple[int, str]:
     return tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".part")
+
+
+def _open_part(target: Path) -> tuple[BinaryIO, str]:
+    """The open temporary file next to `target`: created and opened in one step, so a
+    cancellation can never leave a bare descriptor behind."""
+    descriptor, temporary = _temporary_sibling(target)
+    try:
+        return os.fdopen(descriptor, "wb"), temporary
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 class Verifications:
@@ -580,16 +592,16 @@ class AsyncVerifications:
         """Stream a media file to `path`; a failure never leaves a partial file there."""
         target = Path(path)
         async with self.download_media(verification_id, media_id) as chunks:
-            descriptor, temporary = await run_blocking(_temporary_sibling, target)
+            handle, temporary = await run_blocking(_open_part, target)
             try:
-                handle = await run_blocking(os.fdopen, descriptor, "wb")
-                try:
-                    async for chunk in chunks:
-                        await run_blocking(handle.write, chunk)
-                finally:
+                async for chunk in chunks:
+                    await run_blocking(handle.write, chunk)
+                with anyio.CancelScope(shield=True):
                     await run_blocking(handle.close)
-                await run_blocking(os.replace, temporary, target)
+                    await run_blocking(os.replace, temporary, target)
             except BaseException:
+                # Closed here, not awaited: inside a cancelled scope an await raises at once.
+                handle.close()
                 with suppress(FileNotFoundError):
                     os.unlink(temporary)
                 raise

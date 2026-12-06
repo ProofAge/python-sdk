@@ -107,6 +107,12 @@ class ProofAge:
             self._abandoned.append(self._http)
             self._http = httpx.Client(timeout=self._config.timeout, **forked_client_options())
             self._pid = os.getpid()
+        elif not self._owns_http and os.getpid() != self._pid:
+            raise ConfigurationError(
+                "This client was given its own httpx client, which shares its connections with "
+                "the process that forked this one: create the client (or at least the httpx "
+                "client) after the fork, or leave out http_client= so the SDK can rebuild it"
+            )
         return self._http
 
     def __enter__(self) -> ProofAge:

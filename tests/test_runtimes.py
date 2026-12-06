@@ -133,3 +133,45 @@ def test_retries_sleep_under_trio() -> None:
 
         assert trio.run(main) == {"ok": True}
         assert route.call_count == 2
+
+
+def test_loop_changes_do_not_pile_up_open_connections(base_url: str) -> None:
+    client = make(base_url, AsyncProofAge)
+
+    async def one() -> None:
+        await client.verifications.get("x")
+
+    for _ in range(5):
+        asyncio.run(one())
+    assert client._abandoned == []
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork()")
+def test_a_supplied_client_used_in_a_forked_child_is_refused(base_url: str) -> None:
+    client = make(base_url, http_client=httpx.Client())
+    client.verifications.get("warm-up")
+    read, write = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            client.verifications.get("child")
+            os.write(write, b"served")
+        except ConfigurationError:
+            os.write(write, b"refused")
+        os._exit(0)
+    os.waitpid(pid, 0)
+    assert os.read(read, 20) == b"refused"
+
+
+def test_a_cancelled_download_leaves_no_file_or_descriptor(base_url: str, tmp_path: Path) -> None:
+    import anyio
+
+    client = make(base_url, AsyncProofAge)
+    target = tmp_path / "media.bin"
+
+    async def main() -> None:
+        with anyio.move_on_after(0):
+            await client.verifications.download_media_to("v-1", "m-1", target)
+
+    asyncio.run(main())
+    assert list(tmp_path.iterdir()) == []

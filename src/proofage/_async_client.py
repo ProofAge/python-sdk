@@ -42,6 +42,12 @@ from .resources.verifications import AsyncVerifications
 from .resources.webhook_subscriptions import AsyncWebhookSubscriptions
 from .resources.workspace import AsyncWorkspace
 
+_FORKED_MESSAGE = (
+    "This client was given its own httpx client, which shares its connections with the process "
+    "that forked this one: create the client (or at least the httpx client) after the fork, or "
+    "leave out http_client= so the SDK can rebuild it"
+)
+
 
 def _current_loop() -> object | None:
     """Identifies the running event loop (asyncio loop, trio token), or None outside one."""
@@ -117,11 +123,16 @@ class AsyncProofAge:
         moved = self._loop is not None and loop != self._loop
         if self._owns_http:
             if forked or moved:
-                self._abandoned.append(self._http)
+                if forked:
+                    # Kept alive: the sockets are shared with the parent, so closing them from
+                    # here (or letting the garbage collector do it) must not touch the parent's.
+                    self._abandoned.append(self._http)
                 self._http = httpx.AsyncClient(
                     timeout=self._config.timeout, **(forked_client_options() if forked else {})
                 )
                 self._pid = os.getpid()
+        elif forked:
+            raise ConfigurationError(_FORKED_MESSAGE)
         elif moved:
             raise ConfigurationError(
                 "This AsyncProofAge was given its own httpx.AsyncClient, which belongs to the "

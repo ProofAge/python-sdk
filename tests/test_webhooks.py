@@ -377,3 +377,19 @@ def test_a_repeated_signature_header_is_refused() -> None:
     with pytest.raises(WebhookVerificationError) as caught:
         verify(hdrs=hdrs)
     assert caught.value.code == "INVALID_SIGNATURE"
+
+
+@pytest.mark.parametrize("value", ["inf", "Infinity", "-inf"])
+def test_an_infinite_tolerance_from_the_environment_is_ignored(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("PROOFAGE_WEBHOOK_TOLERANCE", value)
+    with pytest.raises(WebhookVerificationError) as caught:
+        verify(hdrs=_stale())
+    assert caught.value.code == "TIMESTAMP_TOO_OLD"
+
+
+def test_a_tolerance_that_is_not_a_number_is_a_configuration_error() -> None:
+    with pytest.raises(WebhookVerificationError) as caught:
+        verify(tolerance="300")  # type: ignore[arg-type]
+    assert caught.value.code == "CONFIGURATION_ERROR"

@@ -34,7 +34,8 @@ def _same(a: str, b: str) -> bool:
 def _resolve_tolerance(tolerance: float | None) -> float:
     """Seconds either side of now. `None` reads `PROOFAGE_WEBHOOK_TOLERANCE`, then 300. A value
     that is not a finite non-negative number (NaN, negative, a bool) falls back to 300, so a bad
-    setting can never switch the timestamp check off; only an explicit `inf` means no limit."""
+    setting can never switch the timestamp check off; only an explicit `inf` argument means no limit
+    (an `inf` in the environment is ignored)."""
     if tolerance is None:
         raw = os.environ.get("PROOFAGE_WEBHOOK_TOLERANCE")
         if not raw:
@@ -47,6 +48,11 @@ def _resolve_tolerance(tolerance: float | None) -> float:
                 f"PROOFAGE_WEBHOOK_TOLERANCE must be a number of seconds, got {raw!r}",
                 500,
             ) from None
+        if math.isinf(tolerance):
+            # "No limit" is only ever an explicit argument, never an environment typo.
+            return DEFAULT_TOLERANCE
+    elif not isinstance(tolerance, (int, float)):
+        raise _fail("CONFIGURATION_ERROR", "tolerance must be a number of seconds", 500)
     if isinstance(tolerance, bool) or math.isnan(tolerance) or tolerance < 0:
         return DEFAULT_TOLERANCE
     return tolerance
