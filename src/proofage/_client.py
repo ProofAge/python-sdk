@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -11,6 +13,7 @@ from typing import Any
 import httpx
 
 from ._config import resolve_config
+from ._runtime import forked_client_options
 from ._transport import (
     DOWNLOAD_ACCEPT,
     NEW_SECOND_MARGIN,
@@ -33,7 +36,7 @@ from ._transport import (
     retry_delay,
     within_retry_after_cap,
 )
-from .errors import TransportError
+from .errors import ConfigurationError, TransportError
 from .resources.verifications import Verifications
 from .resources.webhook_subscriptions import WebhookSubscriptions
 from .resources.workspace import Workspace
@@ -57,6 +60,12 @@ class ProofAge:
         user_agent: str | None = None,
         http_client: httpx.Client | None = None,
     ) -> None:
+        if http_client is None and sys.platform == "emscripten":
+            raise ConfigurationError(
+                "The synchronous ProofAge client cannot run under Pyodide (no sockets, and "
+                "XMLHttpRequest is not available in a worker): use AsyncProofAge, which goes "
+                "through fetch"
+            )
         self._config = resolve_config(
             api_key=api_key,
             secret_key=secret_key,
@@ -72,6 +81,8 @@ class ProofAge:
         )
         self._owns_http = http_client is None
         self._http = http_client or httpx.Client(timeout=self._config.timeout)
+        self._pid = os.getpid()
+        self._abandoned: list[httpx.Client] = []
         self._clock: Callable[[], float] = time.time
         self._clock_offset = 0.0
         self._sleep: Callable[[float], None] = time.sleep
@@ -84,8 +95,19 @@ class ProofAge:
 
     def close(self) -> None:
         """Close the HTTP client, unless it was passed in by the caller."""
-        if self._owns_http:
+        if self._owns_http and os.getpid() == self._pid:
             self._http.close()
+
+    def _http_client(self) -> httpx.Client:
+        """The client to send with. After a `fork()` the child inherits the parent's pooled
+        keep-alive sockets, and both processes would then read each other's responses, so a
+        client the SDK owns is rebuilt in the child. The parent's connections are abandoned, not
+        closed: closing them would send the parent's TLS shutdown from the child."""
+        if self._owns_http and os.getpid() != self._pid:
+            self._abandoned.append(self._http)
+            self._http = httpx.Client(timeout=self._config.timeout, **forked_client_options())
+            self._pid = os.getpid()
+        return self._http
 
     def __enter__(self) -> ProofAge:
         return self
@@ -173,7 +195,7 @@ class ProofAge:
             signed_at = self._now()
             previous = int(signed_at)
             try:
-                response = self._http.request(
+                response = self._http_client().request(
                     prepared.method,
                     prepared.url,
                     headers=prepared.signed_headers(self._config.secret_key, signed_at),
@@ -239,14 +261,15 @@ class ProofAge:
         attempt = 0
         skew_resent = False
         while attempt < attempts:
-            request = self._http.build_request(
+            http = self._http_client()
+            request = http.build_request(
                 "GET",
                 prepared.url,
                 headers=prepared.signed_headers(self._config.secret_key, self._now()),
                 timeout=self._config.timeout,
             )
             try:
-                response = self._http.send(request, stream=True)
+                response = http.send(request, stream=True)
             except httpx.TransportError as exc:
                 if attempt < attempts - 1:
                     self._sleep(retry_delay(self._config, attempt, None, None))

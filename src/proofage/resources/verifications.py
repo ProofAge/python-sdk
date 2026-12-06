@@ -30,6 +30,8 @@ from ._payloads import (
     compact,
     path_segment,
     read_upload,
+    read_upload_async,
+    run_blocking,
     status_filter,
     upload_fields,
     verification_path,
@@ -551,7 +553,7 @@ class AsyncVerifications:
             device_info=device_info,
             liveness_telemetry=liveness_telemetry,
         )
-        content, name = read_upload(file, filename)
+        content, name = await read_upload_async(file, filename)
         await self._client._post_multipart(
             verification_path(verification_id, "/media"), fields, filename=name, content=content
         )
@@ -578,12 +580,15 @@ class AsyncVerifications:
         """Stream a media file to `path`; a failure never leaves a partial file there."""
         target = Path(path)
         async with self.download_media(verification_id, media_id) as chunks:
-            descriptor, temporary = _temporary_sibling(target)
+            descriptor, temporary = await run_blocking(_temporary_sibling, target)
             try:
-                with os.fdopen(descriptor, "wb") as handle:
+                handle = await run_blocking(os.fdopen, descriptor, "wb")
+                try:
                     async for chunk in chunks:
-                        handle.write(chunk)
-                os.replace(temporary, target)
+                        await run_blocking(handle.write, chunk)
+                finally:
+                    await run_blocking(handle.close)
+                await run_blocking(os.replace, temporary, target)
             except BaseException:
                 with suppress(FileNotFoundError):
                     os.unlink(temporary)

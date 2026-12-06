@@ -23,12 +23,23 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Security",
     "Typing :: Typed",
 ]
 dependencies = [
-    "httpx>=0.27,<1",
-    "pydantic>=2.6,<3",
+    # httpx 0.23.1 is the floor because python-telegram-bot 20.x pins httpx~=0.23.1..0.26 (0.23.0 imports
+    # `cgi`, which Python 3.13 removed).
+    "httpx>=0.23.1,<1",
+    # anyio is already an httpx dependency; the SDK uses it to sleep (asyncio and trio) and to
+    # keep file I/O off the event loop.
+    "anyio>=3.0",
+    # pydantic-core ships wheels per Python version: the first pydantic that has one for each.
+    # Without a wheel pip tries to build Rust from source.
+    "pydantic>=2.6,<3; python_version < '3.13'",
+    "pydantic>=2.9,<3; python_version == '3.13'",
+    "pydantic>=2.12,<3; python_version == '3.14'",
+    "pydantic>=2.14,<3; python_version >= '3.15'",
 ]
 
 [project.optional-dependencies]
@@ -52,6 +63,7 @@ dev = [
     "pytest>=8",
     "respx>=0.22",
     "ruff>=0.6",
+    "trio>=0.35.0",
 ]
 
 [tool.hatch.version]
@@ -64,7 +76,7 @@ packages = ["src/proofage"]
 "AGENTS.md" = "proofage/AGENTS.md"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/proofage", "tests", "examples", "AGENTS.md", "README.md", "CHANGELOG.md", "LICENSE"]
+include = ["src/proofage", "tests", "runtimes", "examples", "AGENTS.md", "README.md", "CHANGELOG.md", "LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

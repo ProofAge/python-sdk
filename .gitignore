@@ -8,3 +8,5 @@ build/
 .pytest_cache/
 .ruff_cache/
 .coverage
+runtimes/.stand-in.log
+runtimes/pyodide/node_modules/

@@ -320,3 +320,60 @@ def test_a_body_without_event_is_a_status_update_and_an_unknown_event_stays_a_st
         verify(_signed({**_BASE, "event": "status.updated"})).event
         is WebhookEventType.STATUS_UPDATED
     )
+
+
+STALE = NOW - 10_000
+
+
+def _stale() -> dict[str, str]:
+    return headers(timestamp=STALE)
+
+
+@pytest.mark.parametrize("tolerance", [float("nan"), -1, -1.5, True])
+def test_a_bad_tolerance_never_switches_the_timestamp_check_off(tolerance: Any) -> None:
+    with pytest.raises(WebhookVerificationError) as caught:
+        verify(hdrs=_stale(), tolerance=tolerance)
+    assert caught.value.code == "TIMESTAMP_TOO_OLD"
+
+
+def test_an_explicit_infinite_tolerance_means_no_limit() -> None:
+    assert verify(hdrs=_stale(), tolerance=float("inf")).verification_id == "v-1"
+
+
+@pytest.mark.parametrize("value", ["nan", "-5"])
+def test_a_bad_tolerance_in_the_environment_falls_back_to_300(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("PROOFAGE_WEBHOOK_TOLERANCE", value)
+    with pytest.raises(WebhookVerificationError) as caught:
+        verify(hdrs=_stale())
+    assert caught.value.code == "TIMESTAMP_TOO_OLD"
+
+
+def test_an_unparsable_tolerance_in_the_environment_is_a_configuration_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PROOFAGE_WEBHOOK_TOLERANCE", "ten")
+    with pytest.raises(WebhookVerificationError) as caught:
+        verify()
+    assert caught.value.code == "CONFIGURATION_ERROR"
+    assert caught.value.http_status == 500
+
+
+@pytest.mark.parametrize(
+    "signature", [["a"], ("a", "b"), b"abc", 12, {"a": 1}, "caf\ud800"], ids=repr
+)
+def test_a_signature_that_is_not_a_string_is_refused(signature: Any) -> None:
+    hdrs: dict[str, Any] = headers()
+    hdrs["X-HMAC-Signature"] = signature
+    with pytest.raises(WebhookVerificationError) as caught:
+        verify(hdrs=hdrs)
+    assert caught.value.code == "INVALID_SIGNATURE"
+
+
+def test_a_repeated_signature_header_is_refused() -> None:
+    hdrs = headers()
+    hdrs["x-hmac-signature"] = hdrs["X-HMAC-Signature"]
+    with pytest.raises(WebhookVerificationError) as caught:
+        verify(hdrs=hdrs)
+    assert caught.value.code == "INVALID_SIGNATURE"

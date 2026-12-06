@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
+import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from types import TracebackType
 from typing import Any
 
+import anyio
+import anyio.lowlevel
 import httpx
 
 from ._config import resolve_config
+from ._runtime import forked_client_options
 from ._transport import (
     DOWNLOAD_ACCEPT,
     NEW_SECOND_MARGIN,
@@ -34,10 +37,18 @@ from ._transport import (
     retry_delay,
     within_retry_after_cap,
 )
-from .errors import TransportError
+from .errors import ConfigurationError, TransportError
 from .resources.verifications import AsyncVerifications
 from .resources.webhook_subscriptions import AsyncWebhookSubscriptions
 from .resources.workspace import AsyncWorkspace
+
+
+def _current_loop() -> object | None:
+    """Identifies the running event loop (asyncio loop, trio token), or None outside one."""
+    try:
+        return anyio.lowlevel.current_token()
+    except Exception:
+        return None
 
 
 class AsyncProofAge:
@@ -73,9 +84,12 @@ class AsyncProofAge:
         )
         self._owns_http = http_client is None
         self._http = http_client or httpx.AsyncClient(timeout=self._config.timeout)
+        self._pid = os.getpid()
+        self._loop: object | None = None
+        self._abandoned: list[httpx.AsyncClient] = []
         self._clock: Callable[[], float] = time.time
         self._clock_offset = 0.0
-        self._sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+        self._sleep: Callable[[float], Awaitable[None]] = anyio.sleep
         self.workspace = AsyncWorkspace(self)
         self.verifications = AsyncVerifications(self)
         self.webhook_subscriptions = AsyncWebhookSubscriptions(self)
@@ -85,8 +99,37 @@ class AsyncProofAge:
 
     async def aclose(self) -> None:
         """Close the HTTP client, unless it was passed in by the caller."""
-        if self._owns_http:
+        # A client left behind by a fork or a finished event loop cannot be closed from here.
+        if self._owns_http and os.getpid() == self._pid and not self._on_another_loop():
             await self._http.aclose()
+
+    def _on_another_loop(self) -> bool:
+        return self._loop is not None and _current_loop() != self._loop
+
+    def _http_client(self) -> httpx.AsyncClient:
+        """The client to send with: one `httpx.AsyncClient` belongs to one event loop and one
+        process. A client the SDK owns is rebuilt when the loop changed (`asyncio.run()` called
+        again, Lambda, Celery, Django `async_to_sync`) or the process forked; one the caller
+        supplied cannot be, so using it on a second loop raises `ConfigurationError`. The old
+        connections are abandoned, not closed: their loop is gone or is not ours to call."""
+        loop = _current_loop()
+        forked = os.getpid() != self._pid
+        moved = self._loop is not None and loop != self._loop
+        if self._owns_http:
+            if forked or moved:
+                self._abandoned.append(self._http)
+                self._http = httpx.AsyncClient(
+                    timeout=self._config.timeout, **(forked_client_options() if forked else {})
+                )
+                self._pid = os.getpid()
+        elif moved:
+            raise ConfigurationError(
+                "This AsyncProofAge was given its own httpx.AsyncClient, which belongs to the "
+                "event loop it first ran on, and it is now used on another one: use one client "
+                "per event loop, or leave out http_client= so the SDK can rebuild it"
+            )
+        self._loop = loop
+        return self._http
 
     async def __aenter__(self) -> AsyncProofAge:
         return self
@@ -175,7 +218,7 @@ class AsyncProofAge:
             signed_at = self._now()
             previous = int(signed_at)
             try:
-                response = await self._http.request(
+                response = await self._http_client().request(
                     prepared.method,
                     prepared.url,
                     headers=prepared.signed_headers(self._config.secret_key, signed_at),
@@ -243,14 +286,15 @@ class AsyncProofAge:
         attempt = 0
         skew_resent = False
         while attempt < attempts:
-            request = self._http.build_request(
+            http = self._http_client()
+            request = http.build_request(
                 "GET",
                 prepared.url,
                 headers=prepared.signed_headers(self._config.secret_key, self._now()),
                 timeout=self._config.timeout,
             )
             try:
-                response = await self._http.send(request, stream=True)
+                response = await http.send(request, stream=True)
             except httpx.TransportError as exc:
                 if attempt < attempts - 1:
                     await self._sleep(retry_delay(self._config, attempt, None, None))

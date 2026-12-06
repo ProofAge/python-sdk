@@ -9,7 +9,8 @@ def webhook(event): ...
 ```
 
 A failed verification answers 401 (400 for a signed body that is not an event, 500 when the
-keys are not configured) with `{"error": {"code": ..., "message": ...}}`.
+keys are not configured) with `{"error": {"code": ..., "message": ...}}`. Synchronous views only:
+an `async def` view is not supported (the decorator would hand Flask a coroutine it never awaits).
 """
 
 from __future__ import annotations

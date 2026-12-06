@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from enum import Enum
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, TypeVar
+
+import anyio.to_thread
+
+T = TypeVar("T")
 
 _ID = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -121,3 +126,19 @@ def warn_widget_fields(method: str, values: dict[str, Any]) -> None:
         DeprecationWarning,
         stacklevel=3,
     )
+
+
+async def read_upload_async(
+    file: bytes | bytearray | os.PathLike[str] | BinaryIO, filename: str | None
+) -> tuple[bytes, str]:
+    """`read_upload` for the async client: a path or a file object is read off the event loop."""
+    if isinstance(file, (bytes, bytearray)):
+        return read_upload(file, filename)
+    return await run_blocking(read_upload, file, filename)
+
+
+async def run_blocking(fn: Callable[..., T], *args: Any) -> T:
+    """Run blocking file I/O in a worker thread. Pyodide has no threads, so it runs inline there."""
+    if sys.platform == "emscripten":
+        return fn(*args)
+    return await anyio.to_thread.run_sync(fn, *args)

@@ -13,6 +13,11 @@ pip install proofage
 uv add proofage
 ```
 
+The response models are Pydantic **v2** (`pydantic>=2`); a project still on Pydantic v1 cannot
+install this package. On Python 3.13 and newer the floor is higher, because older Pydantic
+releases have no wheels for those versions: 2.9 on 3.13, 2.12 on 3.14, 2.14 on 3.15. `httpx>=0.23`
+is enough, so the SDK installs next to `python-telegram-bot` 20.x.
+
 ## Quick start
 
 Set `PROOFAGE_API_KEY` and `PROOFAGE_SECRET_KEY` (from your workspace in the ProofAge console),
@@ -299,6 +304,53 @@ arguments are seconds.
 request. Pass your own `httpx.Client` / `httpx.AsyncClient` as `http_client` for proxies or custom
 TLS; the SDK never closes a client you pass in.
 
+## Where it runs
+
+The SDK is pure Python on top of `httpx`, and it is exercised in CI on glibc and musl Linux
+(x86-64 and arm64), macOS, Windows, free-threaded 3.14t, AWS Lambda's image and Pyodide.
+
+- **Forked workers** (gunicorn `--preload`, uWSGI without `lazy-apps`, Celery prefork,
+  `multiprocessing` with fork). A client the SDK owns notices that it is in a new process and
+  builds a fresh HTTP client, so a child never shares a keep-alive socket with its parent. If you
+  pass your own `http_client`, create it after the fork (in a `post_fork` hook or in the worker),
+  because the SDK cannot rebuild a client it does not own. On macOS the rebuilt client does not
+  read proxy settings (the system call that does so crashes after a fork).
+- **One `AsyncProofAge` per event loop.** An `httpx.AsyncClient` belongs to the loop it first ran
+  on. A client the SDK owns rebuilds itself when it is used on another loop, so a long-lived
+  client works across `asyncio.run()` calls (Lambda handlers, Celery tasks, Django
+  `async_to_sync`). A client you pass in cannot be rebuilt: using it on a second loop raises
+  `ConfigurationError`. Retries sleep with `anyio`, so the async client also works under trio.
+- **Async file I/O.** `upload_media(file=<path or file object>)` and `download_media_to()` do
+  their blocking file work in a worker thread, off the event loop.
+- **Pyodide and Cloudflare Python Workers.** Use `AsyncProofAge`, which goes through `fetch`; the
+  synchronous `ProofAge()` raises `ConfigurationError` there. Environment variables are not
+  inherited, so pass the keys from the Worker's `env` explicitly:
+  `AsyncProofAge(api_key=env.PROOFAGE_API_KEY, secret_key=env.PROOFAGE_SECRET_KEY)`. `fetch` owns
+  the `User-Agent`, so `user_agent=` does not reach the server there; `X-ProofAge-Sdk` does.
+- **Flask** views must be synchronous (`def`, not `async def`); Django's decorator likewise.
+
+## Serverless
+
+AWS Lambda and Azure Functions run Linux, and Pydantic ships a compiled extension
+(`pydantic-core`). A zip built on macOS or Windows holds the wrong binary and fails with an
+import error. Build the bundle for the target platform instead:
+
+```bash
+# x86-64 Lambda
+pip install proofage --target package --platform manylinux2014_x86_64 \
+    --implementation cp --python-version 3.12 --only-binary=:all:
+# arm64 (Graviton) Lambda
+pip install proofage --target package --platform manylinux2014_aarch64 \
+    --implementation cp --python-version 3.12 --only-binary=:all:
+# with uv
+uv pip install proofage --target package --python-platform x86_64-manylinux2014 \
+    --python-version 3.12 --only-binary :all:
+```
+
+Zip the contents of `package/` together with your handler. Reuse one client across invocations
+(create it outside the handler); if the runtime runs each invocation in a fresh `asyncio.run()`,
+use `AsyncProofAge` as above.
+
 ## Retries
 
 - A GET is retried on 408, 429, 5xx, timeouts and connection failures.
@@ -359,6 +411,7 @@ announced one release ahead in the changelog.
 | 3.12 | 2028-10 | 2029-10 |
 | 3.13 | 2029-10 | 2030-10 |
 | 3.14 | 2030-10 | 2031-10 |
+| 3.15 | 2031-10 | 2032-10 |
 
 The webhook extras follow the same rule against their framework: each supports the oldest release
 that still runs on the Python floor. Today that is `fastapi>=0.100`, `flask>=3.0` and

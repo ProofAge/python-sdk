@@ -15,9 +15,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Supported until: 3.10 2027-10, 3.11 2028-10, 3.12 2029-10, 3.13 2030-10, 3.14 2031-10
-        # (12 months after upstream end of life; see README "Supported versions").
-        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        # Supported until: 3.10 2027-10, 3.11 2028-10, 3.12 2029-10, 3.13 2030-10, 3.14 2031-10,
+        # 3.15 2032-10 (12 months after upstream end of life; see README "Supported versions").
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.2.0
@@ -27,16 +27,25 @@ jobs:
       - run: uv run pytest
 
   lowest:
-    name: Lowest dependency versions (Python 3.10)
+    name: Lowest dependency versions (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # pydantic-core has wheels per Python version, so each of the newest Pythons has its own
+        # floor (see pyproject.toml): the lowest set must install from wheels on all of them.
+        python: ["3.10", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.2.0
         with:
-          python-version: "3.10"
+          python-version: ${{ matrix.python }}
       # --no-sync: a plain `uv run` would re-resolve to the highest versions and test nothing.
       - run: uv sync --resolution lowest-direct
-      - run: uv run --no-sync python -c "import httpx, pydantic; print(httpx.__version__, pydantic.VERSION)"
+      # respx (a test dependency) asks for httpx>=0.25, so lowest-direct stops there; the SDK
+      # promises httpx 0.23.1 (python-telegram-bot 20.x pins it), so install exactly that.
+      - run: uv pip install --python .venv "httpx==0.23.1"
+      - run: uv run --no-sync python -c "import httpx, pydantic; print(httpx.__version__, pydantic.VERSION); assert httpx.__version__ == '0.23.1'"
       - run: uv run --no-sync pytest
 
   lint:
@@ -51,3 +60,100 @@ jobs:
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run mypy
+
+  # The runtime smoke (runtimes/smoke.py): the built wheel alone in an empty environment, then the
+  # golden vectors, webhook verification, signed sync and async requests against runtimes/server.py
+  # (which re-checks every signature with code of its own), and the fork, asyncio.run and trio
+  # regressions. Public repository, so the minutes are free.
+  wheel:
+    name: Build the wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.14"
+      - run: uv build --wheel
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel
+          path: dist/*.whl
+          if-no-files-found: error
+
+  runtime-native:
+    name: ${{ matrix.name }}
+    needs: wheel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Linux arm64, 3.12", os: ubuntu-24.04-arm, python: "3.12" }
+          - { name: "Windows, 3.12", os: windows-latest, python: "3.12" }
+          - { name: "macOS, 3.12", os: macos-latest, python: "3.12" }
+          - { name: "Free-threaded 3.14t, GIL off", os: ubuntu-24.04, python: "3.14t" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheel
+          path: dist
+      - run: bash runtimes/run.sh native ${{ matrix.python }}
+
+  runtime-docker:
+    name: ${{ matrix.image }}
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # musl libc: pydantic-core ships musllinux wheels, so this proves no build tools are needed.
+        image: ["python:3.10-alpine", "python:3.15-alpine"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheel
+          path: dist
+      - run: runtimes/run.sh docker ${{ matrix.image }}
+
+  runtime-lambda:
+    name: AWS Lambda image (Python 3.12)
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheel
+          path: dist
+      # The bundle is built on the CI host for x86_64-manylinux2014 (what a developer on macOS or
+      # Windows has to do) and run in Lambda's own image.
+      - run: runtimes/run.sh lambda 3.12
+
+  runtime-pyodide:
+    name: Pyodide ${{ matrix.pyodide }}
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # 0.27.x is Python 3.12 (what Cloudflare Python Workers ran first); 314.x is current.
+        pyodide: ["0.27.8", "314.0.8"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheel
+          path: dist
+      - run: runtimes/run.sh pyodide ${{ matrix.pyodide }}

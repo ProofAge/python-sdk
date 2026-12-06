@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import os
 import time
 from collections.abc import Mapping
+from typing import Any
 
 from pydantic import ValidationError as PydanticValidationError
 
@@ -23,7 +25,31 @@ def _fail(code: str, message: str, status: int = 401) -> WebhookVerificationErro
 
 
 def _same(a: str, b: str) -> bool:
-    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+    try:
+        return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+    except UnicodeEncodeError:
+        return False
+
+
+def _resolve_tolerance(tolerance: float | None) -> float:
+    """Seconds either side of now. `None` reads `PROOFAGE_WEBHOOK_TOLERANCE`, then 300. A value
+    that is not a finite non-negative number (NaN, negative, a bool) falls back to 300, so a bad
+    setting can never switch the timestamp check off; only an explicit `inf` means no limit."""
+    if tolerance is None:
+        raw = os.environ.get("PROOFAGE_WEBHOOK_TOLERANCE")
+        if not raw:
+            return DEFAULT_TOLERANCE
+        try:
+            tolerance = float(raw)
+        except ValueError:
+            raise _fail(
+                "CONFIGURATION_ERROR",
+                f"PROOFAGE_WEBHOOK_TOLERANCE must be a number of seconds, got {raw!r}",
+                500,
+            ) from None
+    if isinstance(tolerance, bool) or math.isnan(tolerance) or tolerance < 0:
+        return DEFAULT_TOLERANCE
+    return tolerance
 
 
 def verify_webhook_signature(
@@ -32,7 +58,7 @@ def verify_webhook_signature(
     *,
     api_key: str | None = None,
     secret_key: str | None = None,
-    tolerance: int | None = None,
+    tolerance: float | None = None,
     now: float | None = None,
 ) -> None:
     """Check the three headers, the workspace, the timestamp and the HMAC; raise on any failure.
@@ -40,17 +66,30 @@ def verify_webhook_signature(
     Pass the body exactly as received. Keys and tolerance fall back to
     `PROOFAGE_API_KEY`, `PROOFAGE_SECRET_KEY` and `PROOFAGE_WEBHOOK_TOLERANCE`.
     """
-    lowered = {key.lower(): value for key, value in headers.items()}
+    lowered: dict[str, Any] = {}
+    repeated: set[str] = set()
+    for name, value in headers.items():
+        folded = str(name).lower()
+        if folded in lowered:
+            repeated.add(folded)
+        lowered[folded] = value
     signature = lowered.get("x-hmac-signature")
     timestamp_raw = lowered.get("x-timestamp")
     auth_client = lowered.get("x-auth-client")
 
-    if not signature:
+    if signature is None or signature == "":
         raise _fail("MISSING_SIGNATURE", "X-HMAC-Signature header is required")
-    if not timestamp_raw:
+    if timestamp_raw is None or timestamp_raw == "":
         raise _fail("MISSING_TIMESTAMP", "X-Timestamp header is required")
-    if not auth_client:
+    if auth_client is None or auth_client == "":
         raise _fail("MISSING_AUTH_CLIENT", "X-Auth-Client header is required")
+    if "x-hmac-signature" in repeated or not isinstance(signature, str):
+        # Sent twice, or handed over as a list/bytes by a framework: never guess which one counts.
+        raise _fail("INVALID_SIGNATURE", "X-HMAC-Signature header must be a single string")
+    if "x-timestamp" in repeated or not isinstance(timestamp_raw, str):
+        raise _fail("MISSING_TIMESTAMP", "X-Timestamp header is invalid")
+    if "x-auth-client" in repeated or not isinstance(auth_client, str):
+        raise _fail("INVALID_AUTH_CLIENT", "X-Auth-Client header is invalid")
 
     key = api_key or os.environ.get("PROOFAGE_API_KEY")
     secret = secret_key or os.environ.get("PROOFAGE_SECRET_KEY")
@@ -69,9 +108,7 @@ def verify_webhook_signature(
     except ValueError:
         raise _fail("MISSING_TIMESTAMP", "X-Timestamp header is invalid") from None
 
-    if tolerance is None:
-        env_tolerance = os.environ.get("PROOFAGE_WEBHOOK_TOLERANCE")
-        tolerance = int(env_tolerance) if env_tolerance else DEFAULT_TOLERANCE
+    tolerance = _resolve_tolerance(tolerance)
     current = time.time() if now is None else now
     if abs(int(current) - timestamp) > tolerance:
         raise _fail("TIMESTAMP_TOO_OLD", "Timestamp is outside allowed tolerance")
@@ -107,7 +144,7 @@ def verify_webhook(
     *,
     api_key: str | None = None,
     secret_key: str | None = None,
-    tolerance: int | None = None,
+    tolerance: float | None = None,
     now: float | None = None,
 ) -> WebhookEvent:
     """Verify a webhook and return it as a `WebhookEvent` (see `verify_webhook_signature`)."""

@@ -33,6 +33,21 @@ SDK's units**, so one `.env` serves both; constructor arguments are seconds as f
 | `sdk_tokens` | — | `()` | `name/version` tokens for a package wrapping this SDK (see "SDK identification") |
 | `user_agent` | — | SDK default | Replaces the User-Agent; `X-ProofAge-Sdk` is still sent |
 
+## Runtimes
+
+- **Fork:** a client the SDK owns builds a new HTTP client in a forked child (gunicorn
+  `--preload`, Celery prefork). A client you pass as `http_client` is not rebuilt: create it after
+  the fork.
+- **Event loops:** one `AsyncProofAge` per event loop. An owned client rebuilds itself when used
+  on another loop (`asyncio.run()` called twice); a supplied `httpx.AsyncClient` used on a second
+  loop raises `ConfigurationError`. Retries use `anyio.sleep`, so trio works.
+- **Pyodide / Cloudflare Python Workers:** use `AsyncProofAge` (fetch); `ProofAge()` raises
+  `ConfigurationError` there. Pass the keys explicitly from the Worker `env`. `user_agent=` does
+  not reach the server under Pyodide; `X-ProofAge-Sdk` does.
+- Needs Pydantic v2 and `httpx>=0.23.1`. Flask's `proofage_webhook` takes sync views only.
+- `PROOFAGE_WEBHOOK_TOLERANCE` that is not a number raises `WebhookVerificationError`
+  `CONFIGURATION_ERROR`; NaN or negative values fall back to 300 seconds (never "no limit").
+
 ## Errors
 
 Every non-2xx response raises. All request errors extend `ProofAgeError`, which carries

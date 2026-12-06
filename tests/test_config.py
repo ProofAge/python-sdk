@@ -3,8 +3,10 @@ from __future__ import annotations
 import platform
 from typing import Any
 
+import httpx
 import pytest
 
+from proofage import ProofAge
 from proofage._config import (
     build_sdk_header,
     default_user_agent,
@@ -181,3 +183,13 @@ def test_construction_errors_never_carry_the_secret() -> None:
         with pytest.raises(ConfigurationError) as raised:
             config(**overrides)
         assert SECRET_KEY not in str(raised.value)
+
+
+def test_the_sync_client_explains_that_pyodide_needs_the_async_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sys.platform", "emscripten")
+    with pytest.raises(ConfigurationError, match="AsyncProofAge"):
+        ProofAge(api_key="pk", secret_key="sk")
+    # A caller-supplied client is the caller's business.
+    assert ProofAge(api_key="pk", secret_key="sk", http_client=httpx.Client())
