@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The project follows
 [Semantic Versioning](https://semver.org/); while the version is 0.x, a minor
 release may change the API and a patch release never does.
 
-## Unreleased
+## 0.16.0 — 2026-12-07
 
 - **Security:** `verify_webhook` and the FastAPI, Flask and Django integrations refuse a body over
   1 MiB (`max_body_bytes=`) as `PAYLOAD_TOO_LARGE` (413) before any hashing; the integrations check
