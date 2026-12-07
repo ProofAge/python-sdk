@@ -15,6 +15,14 @@ def missing_extra(module: str, extra: str) -> ImportError:
     return ImportError(f'{module} needs {extra}: install it with pip install "proofage[{extra}]"')
 
 
+def declared_too_large(content_length: str | int | None, limit: int) -> bool:
+    """Whether a declared `Content-Length` is over `limit`, so the body need not be read."""
+    if content_length is None:
+        return False
+    text = str(content_length).strip()
+    return text.isascii() and text.isdigit() and int(text) > limit
+
+
 def error_body(error: WebhookVerificationError) -> dict[str, Any]:
     """The JSON body of a failed verification, in the shape of the ProofAge API's own errors."""
     return {"error": {"code": error.code, "message": error.message}}

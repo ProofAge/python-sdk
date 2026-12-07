@@ -8,7 +8,8 @@ from proofage.integrations.flask import proofage_webhook
 def webhook(event): ...
 ```
 
-A failed verification answers 401 (400 for a signed body that is not an event, 500 when the
+A failed verification answers 401 (400 for a signed body that is not an event, 413 for a body over
+`max_body_bytes`, default 1 MiB, 500 when the
 keys are not configured) with `{"error": {"code": ..., "message": ...}}`. Synchronous views only:
 an `async def` view is not supported (the decorator would hand Flask a coroutine it never awaits).
 """
@@ -21,8 +22,8 @@ from typing import Any, overload
 
 from ..errors import WebhookVerificationError
 from ..models import WebhookEvent
-from ..webhooks import verify_webhook
-from ._common import error_body, missing_extra, report_failure
+from ..webhooks import DEFAULT_MAX_BODY_BYTES, payload_too_large, verify_webhook
+from ._common import declared_too_large, error_body, missing_extra, report_failure
 
 try:
     from flask import Response, jsonify, request
@@ -44,6 +45,7 @@ def proofage_webhook(
     api_key: str | None = None,
     secret_key: str | None = None,
     tolerance: int | None = None,
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
 ) -> Callable[[View], View]: ...
 
 
@@ -54,6 +56,7 @@ def proofage_webhook(
     api_key: str | None = None,
     secret_key: str | None = None,
     tolerance: int | None = None,
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
 ) -> View | Callable[[View], View]:
     """Verify the request, then call the view with the `WebhookEvent` as its first argument.
 
@@ -65,12 +68,15 @@ def proofage_webhook(
         @functools.wraps(inner)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             try:
+                if declared_too_large(request.content_length, max_body_bytes):
+                    raise payload_too_large()
                 event: WebhookEvent = verify_webhook(
                     request.get_data(),
                     dict(request.headers.items()),
                     api_key=api_key,
                     secret_key=secret_key,
                     tolerance=tolerance,
+                    max_body_bytes=max_body_bytes,
                 )
             except WebhookVerificationError as error:
                 report_failure(error)

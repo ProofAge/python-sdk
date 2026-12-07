@@ -7,8 +7,9 @@ from proofage.integrations.fastapi import ProofAgeWebhook
 async def proofage_webhook(event: ProofAgeWebhook): ...
 ```
 
-A failed verification answers 401 (400 for a signed body that is not an event, 500 when the
-keys are not configured) with `{"detail": {"code": ..., "message": ...}}`.
+A failed verification answers 401 (400 for a signed body that is not an event, 413 for a body over
+`max_body_bytes`, default 1 MiB, 500 when the keys are not configured) with
+`{"detail": {"code": ..., "message": ...}}`.
 """
 
 from __future__ import annotations
@@ -18,8 +19,8 @@ from typing import Annotated
 
 from ..errors import WebhookVerificationError
 from ..models import WebhookEvent
-from ..webhooks import verify_webhook
-from ._common import error_body, missing_extra, report_failure
+from ..webhooks import DEFAULT_MAX_BODY_BYTES, payload_too_large, verify_webhook
+from ._common import declared_too_large, error_body, missing_extra, report_failure
 
 try:
     from fastapi import Depends, HTTPException, Request
@@ -34,17 +35,22 @@ def webhook_dependency(
     api_key: str | None = None,
     secret_key: str | None = None,
     tolerance: int | None = None,
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
 ) -> Callable[[Request], Awaitable[WebhookEvent]]:
-    """A dependency verifying the request with explicit keys (default: the environment)."""
+    """A dependency verifying the request with explicit keys (default: the environment).
+
+    The body is read no further than `max_body_bytes`; a larger one is 413 `PAYLOAD_TOO_LARGE`.
+    """
 
     async def verified_event(request: Request) -> WebhookEvent:
         try:
             return verify_webhook(
-                await request.body(),
+                await _read_body(request, max_body_bytes),
                 request.headers,
                 api_key=api_key,
                 secret_key=secret_key,
                 tolerance=tolerance,
+                max_body_bytes=max_body_bytes,
             )
         except WebhookVerificationError as error:
             report_failure(error)
@@ -53,6 +59,23 @@ def webhook_dependency(
             ) from error
 
     return verified_event
+
+
+async def _read_body(request: Request, limit: int) -> bytes:
+    """The body, read no further than the first chunk past `limit` (then 413)."""
+    if declared_too_large(request.headers.get("content-length"), limit):
+        raise payload_too_large()
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise payload_too_large()
+        chunks.append(chunk)
+    body = b"".join(chunks)
+    # Starlette's own cache, so a later `await request.body()` in the handler still works.
+    request._body = body
+    return body
 
 
 ProofAgeWebhook = Annotated[WebhookEvent, Depends(webhook_dependency())]

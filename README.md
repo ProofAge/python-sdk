@@ -121,6 +121,11 @@ except WebhookVerificationError as error:
     ...  # answer error.http_status
 ```
 
+`verify_webhook` refuses a body over 1 MiB (`max_body_bytes=`) as `PAYLOAD_TOO_LARGE` (413) before
+any hashing, and the framework integrations take the same `max_body_bytes=` and check the declared
+`Content-Length` before reading the body. If the raw body does not verify, the check also tries the
+body's JSON re-encoding (a proxy that re-serialised it), but only for bodies up to 128 KiB.
+
 A delivery can arrive more than once: de-duplicate on `event.delivery_id`, which stays the same
 on every automatic retry.
 

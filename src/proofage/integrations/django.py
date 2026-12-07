@@ -9,7 +9,8 @@ def webhook(request):
 ```
 
 The decorator makes the view CSRF-exempt and POST-only (405 otherwise). A failed verification
-answers 401 (400 for a signed body that is not an event, 500 when the keys are not configured)
+answers 401 (400 for a signed body that is not an event, 413 for a body over `max_body_bytes`,
+default 1 MiB, 500 when the keys are not configured)
 with `{"error": {"code": ..., "message": ...}}`. Synchronous views only.
 """
 
@@ -20,8 +21,8 @@ from collections.abc import Callable
 from typing import Any, overload
 
 from ..errors import WebhookVerificationError
-from ..webhooks import verify_webhook
-from ._common import error_body, missing_extra, report_failure
+from ..webhooks import DEFAULT_MAX_BODY_BYTES, payload_too_large, verify_webhook
+from ._common import declared_too_large, error_body, missing_extra, report_failure
 
 try:
     from django.http import HttpRequest, HttpResponse, JsonResponse
@@ -45,6 +46,7 @@ def proofage_webhook(
     api_key: str | None = None,
     secret_key: str | None = None,
     tolerance: int | None = None,
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
 ) -> Callable[[View], View]: ...
 
 
@@ -55,6 +57,7 @@ def proofage_webhook(
     api_key: str | None = None,
     secret_key: str | None = None,
     tolerance: int | None = None,
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
 ) -> View | Callable[[View], View]:
     """Verify the request, set `request.proofage_event`, then call the view.
 
@@ -68,12 +71,15 @@ def proofage_webhook(
         @functools.wraps(inner)
         def wrapper(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
             try:
+                if declared_too_large(request.META.get("CONTENT_LENGTH"), max_body_bytes):
+                    raise payload_too_large()
                 event = verify_webhook(
                     request.body,
                     request.headers,
                     api_key=api_key,
                     secret_key=secret_key,
                     tolerance=tolerance,
+                    max_body_bytes=max_body_bytes,
                 )
             except WebhookVerificationError as error:
                 report_failure(error)

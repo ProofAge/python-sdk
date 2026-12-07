@@ -95,3 +95,38 @@ def test_a_misconfigured_server_says_so_in_its_own_log(
     with caplog.at_level("WARNING", logger="proofage"):
         make_client().post("/webhooks/proofage", content=BODY, headers=signed_headers())
     assert "PROOFAGE_SECRET_KEY" in caplog.text
+
+
+def test_a_body_over_1_mib_is_a_413(monkeypatch: pytest.MonkeyPatch) -> None:
+    configure_keys(monkeypatch)
+    body = b'{"note":"' + b"x" * (1024 * 1024) + b'"}'
+    response = make_client().post("/webhooks/proofage", content=body, headers=signed_headers(body))
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "PAYLOAD_TOO_LARGE"
+
+
+def test_max_body_bytes_is_configurable_and_applies_to_a_chunked_body() -> None:
+    app = FastAPI()
+
+    @app.post("/small")
+    async def small(
+        event: Annotated[
+            WebhookEvent,
+            Depends(webhook_dependency(api_key=API_KEY, secret_key=SECRET_KEY, max_body_bytes=64)),
+        ],
+    ) -> dict[str, str]:
+        return {"id": event.verification_id}
+
+    def chunks():  # type: ignore[no-untyped-def]
+        for _ in range(1000):
+            yield b"x" * 32
+
+    client = TestClient(app)
+    small_body = BODY[:64]
+    assert (
+        client.post("/small", content=small_body, headers=signed_headers(small_body)).status_code
+        != 413
+    )
+    response = client.post("/small", content=chunks(), headers=signed_headers())
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "PAYLOAD_TOO_LARGE"

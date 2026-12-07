@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The project follows
 [Semantic Versioning](https://semver.org/); while the version is 0.x, a minor
 release may change the API and a patch release never does.
 
+## Unreleased
+
+- **Security:** `verify_webhook` and the FastAPI, Flask and Django integrations refuse a body over
+  1 MiB (`max_body_bytes=`) as `PAYLOAD_TOO_LARGE` (413) before any hashing; the integrations check
+  the declared `Content-Length` before reading the body, and FastAPI stops reading a chunked body at
+  the limit.
+- **Security:** the fallback that re-encodes the body's JSON when the raw body does not verify now
+  runs only for bodies up to 128 KiB. It decoded unauthenticated input of any size, so anyone
+  holding the API key could make every request cost a full JSON decode.
+- **Fixed:** a deeply nested JSON body (`[[[[…]]]]`) no longer raises `RecursionError` from the
+  fallback, which answered 500; it is `INVALID_SIGNATURE` (401).
+
 ## 0.15.0 — 2026-12-06
 
 - **Fixed:** after a `fork()` (gunicorn `--preload`, uWSGI, Celery prefork, `multiprocessing`) a

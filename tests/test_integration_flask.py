@@ -77,3 +77,24 @@ def test_a_misconfigured_server_says_so_in_its_own_log(
     with caplog.at_level("WARNING", logger="proofage"):
         make_client().post("/webhooks/proofage", data=BODY, headers=signed_headers())
     assert "PROOFAGE_SECRET_KEY" in caplog.text
+
+
+def test_a_body_over_1_mib_is_a_413(monkeypatch: pytest.MonkeyPatch) -> None:
+    configure_keys(monkeypatch)
+    body = b'{"note":"' + b"x" * (1024 * 1024) + b'"}'
+    response = make_client().post("/webhooks/proofage", data=body, headers=signed_headers(body))
+    assert response.status_code == 413
+    assert response.get_json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
+
+
+def test_a_declared_length_over_max_body_bytes_is_a_413_without_reading_the_body() -> None:
+    app = Flask(__name__)
+
+    @app.post("/small")
+    @proofage_webhook(api_key=API_KEY, secret_key=SECRET_KEY, max_body_bytes=64)
+    def small(event: WebhookEvent) -> object:
+        return jsonify(id=event.verification_id)
+
+    response = app.test_client().post("/small", data=BODY, headers=signed_headers())
+    assert response.status_code == 413
+    assert response.get_json()["error"]["code"] == "PAYLOAD_TOO_LARGE"

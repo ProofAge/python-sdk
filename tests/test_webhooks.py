@@ -393,3 +393,60 @@ def test_a_tolerance_that_is_not_a_number_is_a_configuration_error() -> None:
     with pytest.raises(WebhookVerificationError) as caught:
         verify(tolerance="300")  # type: ignore[arg-type]
     assert caught.value.code == "CONFIGURATION_ERROR"
+
+
+def _re_encoded(filler: int) -> tuple[bytes, dict[str, str]]:
+    """A body whose bytes differ from its JSON re-encoding, signed over that re-encoding."""
+    sent = b'{"verification_id":"v-1","status":"approved","note":"\\u00e9' + b"x" * filler + b'"}'
+    canonical = json.dumps(json.loads(sent), ensure_ascii=False, separators=(",", ":")).encode()
+    assert canonical != sent
+    signature = webhook_signature(SECRET_KEY, NOW, canonical)
+    return sent, headers(sent, **{"X-HMAC-Signature": signature})
+
+
+def _check(body: bytes, hdrs: dict[str, str]) -> None:
+    verify_webhook_signature(body, hdrs, api_key=API_KEY, secret_key=SECRET_KEY, now=NOW)
+
+
+def test_the_re_encoding_fallback_still_runs_up_to_128_kib() -> None:
+    body, hdrs = _re_encoded(1000)
+    _check(body, hdrs)
+
+
+def test_a_body_over_128_kib_is_checked_against_its_raw_bytes_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body, hdrs = _re_encoded(128 * 1024)
+    import proofage.webhooks as module
+
+    def must_not_decode(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("the fallback decoded a body over 128 KiB")
+
+    monkeypatch.setattr(module.json, "loads", must_not_decode)
+    with pytest.raises(WebhookVerificationError) as caught:
+        _check(body, hdrs)
+    assert caught.value.code == "INVALID_SIGNATURE"
+
+
+def test_deeply_nested_json_in_the_fallback_is_an_invalid_signature_not_a_crash() -> None:
+    body = b"[" * 50_000 + b"]" * 50_000
+    with pytest.raises(WebhookVerificationError) as caught:
+        _check(body, headers(body, **{"X-HMAC-Signature": "0" * 64}))
+    assert caught.value.code == "INVALID_SIGNATURE"
+
+
+def test_a_body_over_max_body_bytes_is_413_before_any_other_check() -> None:
+    with pytest.raises(WebhookVerificationError) as caught:
+        verify_webhook(b"x" * 11, {}, api_key=API_KEY, secret_key=SECRET_KEY, max_body_bytes=10)
+    assert (caught.value.code, caught.value.http_status) == ("PAYLOAD_TOO_LARGE", 413)
+
+
+def test_a_body_of_exactly_max_body_bytes_passes() -> None:
+    assert verify(BODY, max_body_bytes=len(BODY)).verification_id == "v-1"
+
+
+def test_the_default_body_limit_is_1_mib() -> None:
+    body = b'{"note":"' + b"x" * (1024 * 1024) + b'"}'
+    with pytest.raises(WebhookVerificationError) as caught:
+        verify(body, headers(body))
+    assert caught.value.code == "PAYLOAD_TOO_LARGE"

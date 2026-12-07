@@ -99,3 +99,24 @@ def test_a_misconfigured_server_says_so_in_its_own_log(
     with caplog.at_level("WARNING", logger="proofage"):
         post(hook)
     assert "PROOFAGE_SECRET_KEY" in caplog.text
+
+
+def test_a_body_over_1_mib_is_a_413(monkeypatch: pytest.MonkeyPatch) -> None:
+    configure_keys(monkeypatch)
+    body = b'{"note":"' + b"x" * (1024 * 1024) + b'"}'
+    response = post(hook, body)
+    assert response.status_code == 413
+    assert json.loads(response.content)["error"]["code"] == "PAYLOAD_TOO_LARGE"
+
+
+def test_a_declared_length_over_max_body_bytes_is_a_413_before_the_body_is_read() -> None:
+    @proofage_webhook(api_key=API_KEY, secret_key=SECRET_KEY, max_body_bytes=64)
+    def small(request: HttpRequest) -> HttpResponse:
+        return JsonResponse({"id": request.proofage_event.verification_id})  # type: ignore[attr-defined]
+
+    request = RequestFactory().post(
+        "/webhooks/proofage", data=BODY, content_type="application/json", headers=signed_headers()
+    )
+    response = small(request)
+    assert response.status_code == 413
+    assert not hasattr(request, "_body")

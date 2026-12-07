@@ -264,9 +264,9 @@ except WebhookVerificationError as error:
     ...  # answer error.http_status; error.code says which check failed
 ```
 
-- `verify_webhook(raw_body, headers, *, api_key=None, secret_key=None, tolerance=None)` → `WebhookEvent`; `verify_webhook_signature(...)` → `None` (checks only). Keys and tolerance fall back to `PROOFAGE_API_KEY`, `PROOFAGE_SECRET_KEY`, `PROOFAGE_WEBHOOK_TOLERANCE` (default 300 seconds, in both directions).
+- `verify_webhook(raw_body, headers, *, api_key=None, secret_key=None, tolerance=None, max_body_bytes=1048576)` → `WebhookEvent`; `verify_webhook_signature(...)` → `None` (checks only, no body limit). The fallback to the body's JSON re-encoding runs only for bodies up to 128 KiB. Keys and tolerance fall back to `PROOFAGE_API_KEY`, `PROOFAGE_SECRET_KEY`, `PROOFAGE_WEBHOOK_TOLERANCE` (default 300 seconds, in both directions).
 - Pass the body **exactly as received** (`bytes` or `str`). A body whose only change is whitespace is still accepted (the canonical compact JSON is tried once), but one that lost PHP's `\/` escapes is not.
-- Error codes, in check order: `MISSING_SIGNATURE`, `MISSING_TIMESTAMP`, `MISSING_AUTH_CLIENT` (401); `CONFIGURATION_ERROR` (500, keys missing — checked after the three headers); `INVALID_AUTH_CLIENT`, `MISSING_TIMESTAMP` for a non-integer timestamp, `TIMESTAMP_TOO_OLD`, `INVALID_SIGNATURE` (401); `INVALID_PAYLOAD` (400, correctly signed but not a webhook event; the message names the fields, never the body's values).
+- Error codes, in check order: `PAYLOAD_TOO_LARGE` (413, `verify_webhook` and the integrations only, a body over `max_body_bytes`, before any hashing); `MISSING_SIGNATURE`, `MISSING_TIMESTAMP`, `MISSING_AUTH_CLIENT` (401); `CONFIGURATION_ERROR` (500, keys missing — checked after the three headers); `INVALID_AUTH_CLIENT`, `MISSING_TIMESTAMP` for a non-integer timestamp, `TIMESTAMP_TOO_OLD`, `INVALID_SIGNATURE` (401); `INVALID_PAYLOAD` (400, correctly signed but not a webhook event; the message names the fields, never the body's values).
 - `WebhookEvent`:
 
 ```
@@ -307,11 +307,13 @@ an event added later arrives as a plain string.
 
 Extras (floors: `fastapi>=0.100`, `flask>=3.0`, `django>=5.2`) that wrap `verify_webhook` (install `proofage[fastapi]`, `proofage[django]` or
 `proofage[flask]`; importing one without its framework raises `ImportError` with the exact
-command). Each answers a failed verification itself (401, `INVALID_PAYLOAD` 400, `CONFIGURATION_ERROR`
-500) and never calls your handler.
+command). Each answers a failed verification itself (401, `INVALID_PAYLOAD` 400, `PAYLOAD_TOO_LARGE`
+413, `CONFIGURATION_ERROR` 500) and never calls your handler. Each takes `max_body_bytes=` (default
+1 MiB) and refuses a declared `Content-Length` over it without reading the body; FastAPI also stops
+reading a chunked body at the limit.
 
 - FastAPI: `from proofage.integrations.fastapi import ProofAgeWebhook` — annotate a parameter
-  `event: ProofAgeWebhook`; explicit keys: `Depends(webhook_dependency(api_key=, secret_key=, tolerance=))`.
+  `event: ProofAgeWebhook`; explicit keys: `Depends(webhook_dependency(api_key=, secret_key=, tolerance=, max_body_bytes=))`.
   Error body: `{"detail": {"code", "message"}}`.
 - Django: `@proofage_webhook` (bare or with the keyword arguments) — CSRF-exempt, POST-only, sets
   `request.proofage_event`; synchronous views. Error body: `{"error": {"code", "message"}}`.

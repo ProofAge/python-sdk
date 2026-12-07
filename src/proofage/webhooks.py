@@ -18,10 +18,20 @@ from .errors import WebhookVerificationError
 from .models import WebhookEvent
 
 DEFAULT_TOLERANCE = 300
+DEFAULT_MAX_BODY_BYTES = 1024 * 1024
+"""`verify_webhook` and the framework integrations refuse a larger body before any hashing."""
+CANONICAL_FALLBACK_MAX_BYTES = 128 * 1024
+"""A larger body is checked against its raw bytes only: the re-encoding fallback decodes input
+that is not authenticated yet."""
 
 
 def _fail(code: str, message: str, status: int = 401) -> WebhookVerificationError:
     return WebhookVerificationError(code, message, status)
+
+
+def payload_too_large() -> WebhookVerificationError:
+    """The error for a body over the limit: `PAYLOAD_TOO_LARGE`, answered with 413."""
+    return _fail("PAYLOAD_TOO_LARGE", "The webhook body is too large", 413)
 
 
 def _same(a: str, b: str) -> bool:
@@ -123,13 +133,15 @@ def verify_webhook_signature(
     if _same(signature, webhook_signature(secret, timestamp, body)):
         return
 
-    canonical: bytes | None
-    try:
-        canonical = json.dumps(json.loads(body), ensure_ascii=False, separators=(",", ":")).encode(
-            "utf-8"
-        )
-    except ValueError:
-        canonical = None
+    canonical: bytes | None = None
+    if len(body) <= CANONICAL_FALLBACK_MAX_BYTES:
+        try:
+            canonical = json.dumps(
+                json.loads(body), ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")
+        except (ValueError, RecursionError):
+            # Not JSON, or nested deeper than the interpreter recurses: no re-encoding to try.
+            canonical = None
     if (
         canonical is not None
         and canonical != body
@@ -152,8 +164,15 @@ def verify_webhook(
     secret_key: str | None = None,
     tolerance: float | None = None,
     now: float | None = None,
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
 ) -> WebhookEvent:
-    """Verify a webhook and return it as a `WebhookEvent` (see `verify_webhook_signature`)."""
+    """Verify a webhook and return it as a `WebhookEvent` (see `verify_webhook_signature`).
+
+    A body over `max_body_bytes` (default 1 MiB) is refused first, as `PAYLOAD_TOO_LARGE` (413),
+    before any hashing.
+    """
+    if len(raw_body.encode("utf-8") if isinstance(raw_body, str) else raw_body) > max_body_bytes:
+        raise payload_too_large()
     verify_webhook_signature(
         raw_body, headers, api_key=api_key, secret_key=secret_key, tolerance=tolerance, now=now
     )
