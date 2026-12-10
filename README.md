@@ -248,6 +248,19 @@ client.verifications.set_test_outcome(verification.id, status=VerificationOutcom
 The outcome is `approved`, `declined`, `review` or `resubmission_requested`. A live workspace
 answers `PermissionDeniedError` with `code == "TEST_WORKSPACE_ONLY"`.
 
+In a document check, the test document is filled with made-up values. Pass `document` to choose
+some of them, such as a name and a date of birth; the keys you leave out stay made up:
+
+```python
+client.verifications.set_test_outcome(
+    verification.id,
+    status=VerificationOutcome.APPROVED,
+    document={"first_name": "Ada", "date_of_birth": "2001-02-03"},
+)
+```
+
+`document` is not allowed with `review`. Its keys are typed by `proofage.OutcomeDocument`.
+
 ## Statuses
 
 `event.status` and `verification.status` are `VerificationStatus` members (`APPROVED`,

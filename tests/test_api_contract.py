@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args, get_origin, get_type_hints
 
 import pytest
 from pydantic import BaseModel
@@ -16,7 +16,10 @@ from proofage.models import (
     BlockFaceReasonCode,
     ConsentInfo,
     CreatedVerification,
+    DocumentGender,
+    DocumentResultType,
     ErasureReasonCode,
+    OutcomeDocument,
     Reauth,
     Verification,
     VerificationDocument,
@@ -109,7 +112,10 @@ OPERATIONS: dict[str, Operation] = {
         Verification,
     ),
     "verifications.set_test_outcome": Operation(
-        "POST", "/verifications/{verification}/test-outcome", ("status", "reason"), Verification
+        "POST",
+        "/verifications/{verification}/test-outcome",
+        ("status", "reason", "document"),
+        Verification,
     ),
     "webhook_subscriptions.create": Operation(
         "POST",
@@ -295,6 +301,18 @@ def test_erasure_reason_codes_match_the_api() -> None:
 def test_test_outcomes_match_the_api() -> None:
     enum = request_enum("/verifications/{verification}/test-outcome", "post", "status")
     assert enum == sorted(outcome.value for outcome in VerificationOutcome)
+
+
+def test_the_test_outcome_document_matches_the_api() -> None:
+    schema = SPEC["components"]["schemas"]["SetTestVerificationOutcomeRequest"]
+    properties = schema["properties"]["document"]["properties"]
+    assert sorted(OutcomeDocument.__annotations__) == sorted(properties)
+    for field, enum in (("type", DocumentResultType), ("gender", DocumentGender)):
+        values = [value for value in properties[field]["enum"] if value is not None]
+        assert values == [member.value for member in enum]
+        hint = get_type_hints(OutcomeDocument)[field]
+        literal = next(arg for arg in get_args(hint) if get_origin(arg) is Literal)
+        assert list(get_args(literal)) == values
 
 
 def test_subscription_statuses_are_verification_statuses() -> None:

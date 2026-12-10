@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The project follows
 [Semantic Versioning](https://semver.org/); while the version is 0.x, a minor
 release may change the API and a patch release never does.
 
+## 0.17.0 — 2026-12-11
+
+- **Added:** `set_test_outcome(..., document=)` chooses values of the test document (name, date of
+  birth, document type and so on) in a test workspace; the keys left out stay made up. Typed by
+  `proofage.OutcomeDocument`.
+- **Changed:** the bundled `openapi.json` is refreshed.
+
 ## 0.16.0 — 2026-12-07
 
 - **Security:** `verify_webhook` and the FastAPI, Flask and Django integrations refuse a body over

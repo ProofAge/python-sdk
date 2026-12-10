@@ -565,6 +565,35 @@ def test_set_test_outcome(sdk: Harness, api: respx.MockRouter) -> None:
     assert body(route) == {"status": "approved"}
 
 
+def test_set_test_outcome_with_a_document(sdk: Harness, api: respx.MockRouter) -> None:
+    route = api.post(f"/verifications/{VID}/test-outcome").respond(
+        200, json={**GET_PAYLOAD, "status": "approved"}
+    )
+    sdk.call(
+        lambda c: c.verifications.set_test_outcome(
+            VID,
+            status="approved",
+            document={
+                "type": DocumentResultType.PASSPORT,
+                "gender": "X",
+                "first_name": "Zoë",
+                "date_of_birth": "2001-02-03",
+                "middle_name": None,
+            },
+        )
+    )
+    assert body(route) == {
+        "status": "approved",
+        "document": {
+            "type": "passport",
+            "gender": "X",
+            "first_name": "Zoë",
+            "date_of_birth": "2001-02-03",
+            "middle_name": None,
+        },
+    }
+
+
 def test_set_test_outcome_is_not_retried_on_5xx(sdk: Harness, api: respx.MockRouter) -> None:
     route = api.post(f"/verifications/{VID}/test-outcome").respond(500)
     with pytest.raises(ServerError):

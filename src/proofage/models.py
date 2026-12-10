@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from enum import Enum
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -222,6 +222,35 @@ class DocumentGender(_ApiEnum):
 
 DocumentSex = Annotated[DocumentGender | str, Field(union_mode="left_to_right")]
 """A known value as the enum member, an unknown one as the raw string."""
+
+
+class OutcomeDocument(TypedDict, total=False):
+    """The `document` of `verifications.set_test_outcome()`: values to use instead of made-up ones.
+
+    Every key is optional, and a key left out stays made up by the server. Dates are
+    `YYYY-MM-DD` strings; countries are ISO 3166-1 alpha-2. Age workspaces take only `type`,
+    `issuing_country`, `issuing_subdivision`, `first_name`, `last_name`, `date_of_birth` and
+    `document_number`.
+    """
+
+    type: (
+        DocumentResultType
+        | Literal["passport", "id", "driver_license", "residence_permit", "other"]
+        | None
+    )
+    issuing_country: str | None
+    issuing_subdivision: str | None
+    first_name: str | None
+    middle_name: str | None
+    last_name: str | None
+    date_of_birth: str | None
+    gender: DocumentGender | Literal["F", "M", "X"] | None
+    nationality: str | None
+    place_of_birth: str | None
+    address: str | None
+    document_number: str | None
+    issue_date: str | None
+    expiry_date: str | None
 
 
 class DocumentFields(ProofAgeModel):

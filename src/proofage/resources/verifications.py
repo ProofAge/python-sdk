@@ -21,6 +21,7 @@ from ..models import (
     BlockFaceReasonCode,
     CreatedVerification,
     ErasureReasonCode,
+    OutcomeDocument,
     Verification,
     VerificationDocument,
     VerificationList,
@@ -244,6 +245,7 @@ class Verifications:
         *,
         status: VerificationOutcome | str,
         reason: str | None = None,
+        document: OutcomeDocument | None = None,
     ) -> Verification:
         """`POST /verifications/{id}/test-outcome`. Test workspaces only.
 
@@ -251,8 +253,11 @@ class Verifications:
         `resubmission_requested`) without a person, sending the decision webhooks as a real
         outcome would. `reason` is a note kept with a `resubmission_requested` outcome, not the
         decision reason code. Not retried on a 5xx: read the verification before trying again.
+
+        `document` chooses values of the test document; the ones left out are made up. It is
+        not allowed with `review` or in a check that reads no document.
         """
-        payload = compact({"status": status, "reason": reason})
+        payload = compact({"status": status, "reason": reason, "document": document})
         return self._client._post_model(
             verification_path(verification_id, "/test-outcome"), payload, Verification
         )
@@ -510,6 +515,7 @@ class AsyncVerifications:
         *,
         status: VerificationOutcome | str,
         reason: str | None = None,
+        document: OutcomeDocument | None = None,
     ) -> Verification:
         """`POST /verifications/{id}/test-outcome`. Test workspaces only.
 
@@ -517,8 +523,11 @@ class AsyncVerifications:
         `resubmission_requested`) without a person, sending the decision webhooks as a real
         outcome would. `reason` is a note kept with a `resubmission_requested` outcome, not the
         decision reason code. Not retried on a 5xx: read the verification before trying again.
+
+        `document` chooses values of the test document; the ones left out are made up. It is
+        not allowed with `review` or in a check that reads no document.
         """
-        payload = compact({"status": status, "reason": reason})
+        payload = compact({"status": status, "reason": reason, "document": document})
         return await self._client._post_model(
             verification_path(verification_id, "/test-outcome"), payload, Verification
         )
