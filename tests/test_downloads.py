@@ -232,3 +232,35 @@ def test_a_failed_stream_leaves_no_file_behind(tmp_path: Path, api: respx.MockRo
     with ProofAge(**KW) as client, pytest.raises(TransportError):
         client.verifications.download_media_to(VID, "m-1", target)
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("error", stream_errors(), ids=lambda e: type(e).__name__)
+def test_a_sync_error_body_that_fails_mid_read_is_a_transport_error(
+    api: respx.MockRouter, error: Exception
+) -> None:
+    api.get(MEDIA).respond(404, stream=FailingStream(error))
+    with (
+        ProofAge(**KW) as client,
+        pytest.raises(TransportError) as raised,
+        client.verifications.download_media(VID, "m-1"),
+    ):
+        pass
+    assert raised.value.__cause__ is error
+
+
+@pytest.mark.parametrize("error", stream_errors(), ids=lambda e: type(e).__name__)
+def test_an_async_error_body_that_fails_mid_read_is_a_transport_error(
+    api: respx.MockRouter, error: Exception
+) -> None:
+    api.get(MEDIA).respond(503, stream=FailingStream(error))
+
+    async def main() -> None:
+        async with (
+            AsyncProofAge(**KW) as client,
+            client.verifications.download_media(VID, "m-1"),
+        ):
+            pass
+
+    with pytest.raises(TransportError) as raised:
+        asyncio.run(main())
+    assert raised.value.__cause__ is error

@@ -18,6 +18,7 @@ from ._transport import (
     DOWNLOAD_ACCEPT,
     NEW_SECOND_MARGIN,
     NEW_SECOND_MAX_WAITS,
+    STREAM_ERRORS,
     M,
     PreparedRequest,
     api_path,
@@ -212,7 +213,7 @@ class ProofAge:
                     files=prepared.files,
                     timeout=self._config.timeout,
                 )
-            except httpx.TransportError as exc:
+            except STREAM_ERRORS as exc:
                 if not last and is_retryable_exception(
                     prepared.method, exc, keyed=prepared.idempotency_key is not None
                 ):
@@ -288,7 +289,12 @@ class ProofAge:
                 raise TransportError(f"GET {prepared.url} failed: {exc}") from exc
             try:
                 if not response.is_success:
-                    response.read()
+                    try:
+                        response.read()
+                    except STREAM_ERRORS as exc:
+                        raise TransportError(
+                            f"GET {prepared.url} failed while reading the response: {exc}"
+                        ) from exc
                     server_time = parse_http_date(response.headers.get("date"))
                     if (
                         not skew_resent

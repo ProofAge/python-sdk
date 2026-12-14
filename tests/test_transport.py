@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import httpx
@@ -366,3 +367,19 @@ def test_reauth_rate_limited_is_raised_at_once_without_a_wait(
     assert raised.value.retry_after is None
     assert route.call_count == 1
     assert sdk.sleeps == []
+
+
+def test_a_corrupt_encoded_body_is_a_transport_error_with_its_cause(
+    sdk: Harness, api: respx.MockRouter
+) -> None:
+    class NotGzip(httpx.SyncByteStream, httpx.AsyncByteStream):
+        def __iter__(self) -> Iterator[bytes]:
+            yield b"this is not gzip"
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"this is not gzip"
+
+    api.get("/workspace").respond(200, headers={"Content-Encoding": "gzip"}, stream=NotGzip())
+    with pytest.raises(TransportError) as raised:
+        sdk.call(lambda c: c._get("workspace"), retry_attempts=1)
+    assert isinstance(raised.value.__cause__, httpx.DecodingError)

@@ -11,9 +11,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 import anyio
-import httpx
 
-from .._transport import resolve_idempotency_key
+from .._transport import STREAM_ERRORS, resolve_idempotency_key
 from ..errors import ProofAgeError, TransportError
 from ..models import (
     AcceptConsentResult,
@@ -62,11 +61,6 @@ def _open_part(target: Path) -> tuple[BinaryIO, str]:
     except BaseException:
         os.close(descriptor)
         raise
-
-
-_STREAM_ERRORS = (httpx.TransportError, httpx.DecodingError)
-"""What reading a download body can raise: a transport failure, or a body that cannot be decoded.
-Both surface as `TransportError` with the httpx error as `__cause__`."""
 
 
 def _next_cursor(seen: set[str], cursor: str) -> str:
@@ -360,7 +354,7 @@ class Verifications:
             def chunks() -> Iterator[bytes]:
                 try:
                     yield from response.iter_bytes()
-                except _STREAM_ERRORS as exc:
+                except STREAM_ERRORS as exc:
                     raise TransportError(f"Download interrupted: {exc}") from exc
 
             yield chunks()
@@ -649,7 +643,7 @@ class AsyncVerifications:
                 try:
                     async for chunk in response.aiter_bytes():
                         yield chunk
-                except _STREAM_ERRORS as exc:
+                except STREAM_ERRORS as exc:
                     raise TransportError(f"Download interrupted: {exc}") from exc
 
             yield chunks()

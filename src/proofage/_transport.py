@@ -152,6 +152,10 @@ def decode_success(
 DOWNLOAD_ACCEPT = "application/json, */*;q=0.8"
 """The API renders errors as JSON only when JSON is the first acceptable type."""
 
+STREAM_ERRORS = (httpx.TransportError, httpx.DecodingError)
+"""What reading a response body can raise: a transport failure, or a body that cannot be decoded
+(a corrupt gzip). Both surface as `TransportError` with the httpx error as `__cause__`."""
+
 _IDEMPOTENT = frozenset({"GET", "HEAD"})
 _NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout)
 
@@ -337,7 +341,7 @@ def is_signed_once(method: str) -> bool:
     return method.upper() not in _IDEMPOTENT
 
 
-def is_retryable_exception(method: str, exc: httpx.TransportError, *, keyed: bool = False) -> bool:
+def is_retryable_exception(method: str, exc: httpx.RequestError, *, keyed: bool = False) -> bool:
     """GET and keyed POST: any transport failure. Other POSTs and DELETEs: only failures before
     a byte was sent."""
     if method.upper() in _IDEMPOTENT or keyed:
