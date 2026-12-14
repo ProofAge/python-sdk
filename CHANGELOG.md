@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The project follows
 [Semantic Versioning](https://semver.org/); while the version is 0.x, a minor
 release may change the API and a patch release never does.
 
-## Unreleased
+## 0.18.0 — 2026-12-14
 
 - **Added:** `Reason`, `ReasonOutcome`, `ReasonScope` and `Reason.lookup()`: every published reason
   code with its outcome and scope, generated from the API spec.
