@@ -14,7 +14,7 @@ import anyio
 import httpx
 
 from .._transport import resolve_idempotency_key
-from ..errors import TransportError
+from ..errors import ProofAgeError, TransportError
 from ..models import (
     AcceptConsentResult,
     AgeEstimation,
@@ -67,6 +67,17 @@ def _open_part(target: Path) -> tuple[BinaryIO, str]:
 _STREAM_ERRORS = (httpx.TransportError, httpx.DecodingError)
 """What reading a download body can raise: a transport failure, or a body that cannot be decoded.
 Both surface as `TransportError` with the httpx error as `__cause__`."""
+
+
+def _next_cursor(seen: set[str], cursor: str) -> str:
+    """The cursor for the next page; a cursor this walk already used would loop for ever."""
+    if cursor in seen:
+        raise ProofAgeError(
+            "The API returned a next_cursor this listing already followed; stopping instead of "
+            "looping for ever"
+        )
+    seen.add(cursor)
+    return cursor
 
 
 class Verifications:
@@ -164,12 +175,13 @@ class Verifications:
         the current one, `cursor` starts after that page, and an API error raises from the
         iterator after the items before it were yielded.
         """
+        seen: set[str] = {cursor} if cursor is not None else set()
         while True:
             page = self.list(status=status, external_id=external_id, limit=limit, cursor=cursor)
             yield from page.data
             if page.next_cursor is None:
                 return
-            cursor = page.next_cursor
+            cursor = _next_cursor(seen, page.next_cursor)
 
     def accept_consent(
         self,
@@ -461,6 +473,7 @@ class AsyncVerifications:
         cursor: str | None = None,
     ) -> AsyncIterator[Verification]:
         """Every verification that matches, across pages: use `async for` (see the sync twin)."""
+        seen: set[str] = {cursor} if cursor is not None else set()
         while True:
             page = await self.list(
                 status=status, external_id=external_id, limit=limit, cursor=cursor
@@ -469,7 +482,7 @@ class AsyncVerifications:
                 yield verification
             if page.next_cursor is None:
                 return
-            cursor = page.next_cursor
+            cursor = _next_cursor(seen, page.next_cursor)
 
     async def accept_consent(
         self,

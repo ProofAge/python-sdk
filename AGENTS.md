@@ -198,7 +198,7 @@ while True:
     cursor = page.next_cursor
 ```
 
-`client.verifications.iterate(*, status=None, external_id=None, limit=None, cursor=None)` does that loop for you: a generator of `Verification` (`async for` on `AsyncProofAge`, where it is an async generator, not awaited). It takes the filters of `list()`; `limit` is the page size, not a total, so stop with `break` or `itertools.islice`. A page is fetched only when the loop asks for an item past the current one, and an API error raises from the iterator.
+`client.verifications.iterate(*, status=None, external_id=None, limit=None, cursor=None)` does that loop for you: a generator of `Verification` (`async for` on `AsyncProofAge`, where it is an async generator, not awaited). It takes the filters of `list()`; `limit` is the page size, not a total, so stop with `break` or `itertools.islice`. A page is fetched only when the loop asks for an item past the current one, and an API error raises from the iterator. A `next_cursor` this walk already followed raises `ProofAgeError` instead of looping for ever. Each call of `iterate()` starts from the first page (or from `cursor`).
 
 ```python
 for verification in client.verifications.iterate(status="approved", limit=100):

@@ -740,6 +740,48 @@ def test_iterate_raises_the_error_of_a_later_page_after_yielding_the_first(
     assert seen == ["a", "b"]
 
 
+def test_iterate_stops_with_an_error_on_a_repeated_cursor(
+    sdk: Harness, api: respx.MockRouter
+) -> None:
+    route = api.get("/verifications").mock(
+        side_effect=[
+            httpx.Response(200, json=_page(["a"], "c1")),
+            httpx.Response(200, json=_page(["b"], "c2")),
+            httpx.Response(200, json=_page(["c"], "c1")),
+            httpx.Response(200, json=_page(["d"], None)),
+        ]
+    )
+    with pytest.raises(ProofAgeError, match="cursor"):
+        sdk.call(_collect)
+    assert route.call_count == 3
+
+
+def test_iterate_stops_when_the_cursor_repeats_the_one_it_started_with(
+    sdk: Harness, api: respx.MockRouter
+) -> None:
+    api.get("/verifications").respond(200, json=_page(["a"], "start"))
+
+    def consume(client: Any) -> Any:
+        if isinstance(client, AsyncProofAge):
+
+            async def go() -> list[str]:
+                return [v.id async for v in client.verifications.iterate(cursor="start")]
+
+            return go()
+        return [v.id for v in client.verifications.iterate(cursor="start")]
+
+    with pytest.raises(ProofAgeError, match="cursor"):
+        sdk.call(consume)
+
+
+def test_iterating_again_starts_from_the_first_page(api: respx.MockRouter) -> None:
+    route = api.get("/verifications").respond(200, json=_page(["a"], None))
+    with ProofAge(api_key=API_KEY, secret_key=SECRET_KEY, base_url="https://api.test") as client:
+        assert [v.id for v in client.verifications.iterate()] == ["a"]
+        assert [v.id for v in client.verifications.iterate()] == ["a"]
+    assert all(call.request.url.query == b"" for call in route.calls)
+
+
 def test_iterate_fetches_lazily(api: respx.MockRouter) -> None:
     route = api.get("/verifications").mock(
         side_effect=[

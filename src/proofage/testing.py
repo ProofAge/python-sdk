@@ -34,7 +34,7 @@ def sign_webhook(
     is over exactly those bytes, so `verify_webhook(signed.body, signed.headers, ...)` accepts it.
     `timestamp` defaults to now (Unix seconds) and `delivery_id` to a new UUID.
     """
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    body = json.dumps(dict(payload), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     signed_at = int(time.time()) if timestamp is None else timestamp
     return SignedWebhook(
         body=body,

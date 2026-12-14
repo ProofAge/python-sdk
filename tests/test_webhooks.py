@@ -450,6 +450,17 @@ def test_the_default_body_limit_is_1_mib() -> None:
     assert caught.value.code == "PAYLOAD_TOO_LARGE"
 
 
+def test_sign_webhook_accepts_any_mapping() -> None:
+    from types import MappingProxyType
+
+    from proofage.testing import sign_webhook
+
+    signed = sign_webhook(
+        MappingProxyType({**_BASE, "reason": None}), api_key=API_KEY, secret_key=SECRET_KEY
+    )
+    assert json.loads(signed.body)["verification_id"] == "v-1"
+
+
 def test_sign_webhook_defaults_to_now_and_a_fresh_delivery_id() -> None:
     from proofage.testing import sign_webhook
 
