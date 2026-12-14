@@ -23,19 +23,6 @@ class VerificationStatus(_ApiEnum):
     REVIEW = "review"
     DOCUMENTS_REQUIRED = "documents_required"
 
-    @property
-    def is_final(self) -> bool:
-        """Nothing changes after a final status."""
-        return self.value in _FINAL
-
-    @property
-    def is_approved(self) -> bool:
-        return self.value == _APPROVED
-
-    @property
-    def needs_resubmission(self) -> bool:
-        return self.value == _RESUBMISSION_REQUESTED
-
 
 _FINAL: tuple[str, ...] = (
     "approved",

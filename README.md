@@ -308,8 +308,8 @@ if event.status == VerificationStatus.APPROVED:
     ...
 ```
 
-`is_final()`, `is_approved()` and `needs_resubmission()` take a status (a member or a string; an
-unknown one is `False`), and `FILTERABLE_STATUSES` / `SUBSCRIBABLE_STATUSES` list the statuses the
+`is_final()`, `is_approved()` and `needs_resubmission()` are functions that take a status (a
+member or a plain string; an unknown one is `False`), and `FILTERABLE_STATUSES` / `SUBSCRIBABLE_STATUSES` list the statuses the
 list filter and webhook subscriptions offer; any other string is passed through unchanged.
 
 `verification.reason` and `event.reason` are a `Reason` member for every code the API publishes,

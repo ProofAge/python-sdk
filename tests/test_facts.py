@@ -62,9 +62,9 @@ def test_every_status_has_its_flags() -> None:
     assert [s.value for s in VerificationStatus] == [s["value"] for s in X["statuses"]]
     for entry in X["statuses"]:
         status = VerificationStatus(entry["value"])
-        assert status.is_final is entry["final"]
-        assert status.is_approved is (entry["value"] == "approved")
-        assert status.needs_resubmission is (entry["value"] == "resubmission_requested")
+        assert is_final(status) is entry["final"]
+        assert is_approved(status) is (entry["value"] == "approved")
+        assert needs_resubmission(status) is (entry["value"] == "resubmission_requested")
     assert [s.value for s in FILTERABLE_STATUSES] == [
         s["value"] for s in X["statuses"] if s["filterable"]
     ]
@@ -81,6 +81,17 @@ def test_helpers_take_members_plain_strings_and_unknown_values() -> None:
     assert not needs_resubmission(VerificationStatus.REVIEW)
     assert Reason.lookup("document.face.mismatch") is Reason.DOCUMENT_FACE_MISMATCH
     assert Reason.lookup("future.check.not_invented_yet") is None and Reason.lookup(None) is None
+
+
+def test_the_helpers_are_functions_only_and_accept_unknown_statuses() -> None:
+    assert not hasattr(VerificationStatus, "is_final")
+    for unknown in ("held_for_something_new", "", "APPROVED"):
+        assert is_final(unknown) is False
+        assert is_approved(unknown) is False
+        assert needs_resubmission(unknown) is False
+    parsed = Verification.model_validate(verification("held_for_something_new", None))
+    assert type(parsed.status) is str
+    assert is_final(parsed.status) is False
 
 
 def verification(status: str, reason: str | None) -> dict[str, Any]:

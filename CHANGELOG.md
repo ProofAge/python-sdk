@@ -8,8 +8,9 @@ release may change the API and a patch release never does.
 
 - **Added:** `Reason`, `ReasonOutcome`, `ReasonScope` and `Reason.lookup()`: every published reason
   code with its outcome and scope, generated from the API spec.
-- **Added:** `is_final`, `is_approved`, `needs_resubmission` (functions, and properties of
-  `VerificationStatus`); `FILTERABLE_STATUSES`, `SUBSCRIBABLE_STATUSES`.
+- **Added:** the functions `is_final`, `is_approved` and `needs_resubmission`, which take a
+  `VerificationStatus` or any string (an unknown status is `False`); `FILTERABLE_STATUSES`,
+  `SUBSCRIBABLE_STATUSES`.
 - **Added:** `verifications.iterate()` on both clients.
 - **Added:** `proofage.testing.sign_webhook()` builds a signed webhook for tests.
 - **Added:** `retry_after_cap=` (or `PROOFAGE_RETRY_AFTER_CAP`) sets the longest `Retry-After` the
