@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from datetime import date
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,10 +11,9 @@ from proofage._signing import webhook_signature
 from proofage.models import DocumentResultType, VerificationStatus, WebhookEventType
 
 from .conftest import API_KEY, SECRET_KEY
+from .test_standard import load
 
-VECTORS: dict[str, Any] = json.loads(
-    (Path(__file__).parent / "fixtures" / "hmac-vectors.json").read_text(encoding="utf-8")
-)
+VECTORS: dict[str, Any] = load("hmac-vectors.json")
 NOW = 1_756_800_000
 BODY = (
     b'{"verification_id":"v-1","status":"approved","external_id":"u-1",'

@@ -1,0 +1,277 @@
+"""Runs the vendored ProofAge SDK standard: the integrity checks and one runner per fixture kind.
+
+`tests/sdk-standard/` is vendored by `scripts/sync_spec.py` and never edited by hand.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from proofage._signing import (
+    canonical_multipart_request,
+    canonical_request,
+    sign,
+    timestamped_canonical,
+    webhook_signature,
+)
+
+from .conftest import Harness
+
+ROOT = Path(__file__).resolve().parent.parent
+STANDARD = Path(__file__).resolve().parent / "sdk-standard"
+MANIFEST: dict[str, Any] = json.loads((STANDARD / "manifest.json").read_text(encoding="utf-8"))
+
+HMAC_ARRAYS = ("json", "multipart", "timestamped", "webhook")
+
+Runner = Callable[[dict[str, Any], dict[str, Any], Harness], None]
+
+
+def load(name: str) -> dict[str, Any]:
+    """A fixture file by its name, for example `retry.json`."""
+    data: dict[str, Any] = json.loads((STANDARD / "fixtures" / name).read_text(encoding="utf-8"))
+    return data
+
+
+def manifest_kinds() -> set[str]:
+    return {kind for entry in MANIFEST["files"].values() for kind in entry.get("kinds", [])}
+
+
+def all_cases() -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+    """(file name, file data, case) for every case of every fixture the manifest lists."""
+    found: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    for path, entry in MANIFEST["files"].items():
+        if "kinds" not in entry:
+            continue
+        name = path.removeprefix("fixtures/")
+        data = load(name)
+        if name == "hmac-vectors.json":
+            for array in HMAC_ARRAYS:
+                found.extend((name, data, case) for case in data[array])
+        else:
+            found.extend((name, data, case) for case in data["cases"])
+    return found
+
+
+# --- hmac ---------------------------------------------------------------------------------------
+
+
+def _legacy_canonical(case: dict[str, Any]) -> str:
+    if case.get("fields") is not None:
+        files = [base64.b64decode(f["content_base64"]) for f in case["files"]]
+        return canonical_multipart_request(case["method"], case["path"], case["fields"], files)
+    return canonical_request(case["method"], case["path"], case["body"], case.get("query", ""))
+
+
+def run_hmac_request(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -> None:
+    canonical = _legacy_canonical(case)
+    assert canonical == case["canonical"]
+    assert sign(file["secret"], canonical) == case["expected"]
+
+
+def run_hmac_timestamped(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -> None:
+    assert case["form"] in ("json", "multipart")
+    canonical = timestamped_canonical(case["timestamp"], _legacy_canonical(case))
+    assert canonical.startswith(f"{case['timestamp']}.")
+    assert canonical == case["canonical"]
+    assert sign(file["secret"], canonical) == case["expected"]
+
+
+def run_hmac_webhook(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -> None:
+    payload = case["payload"].encode("utf-8")
+    assert webhook_signature(file["secret"], case["timestamp"], payload) == case["expected"]
+    if "expected_canonical" in case:
+        canonical = json.dumps(
+            json.loads(case["payload"]), ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        assert canonical != payload
+        assert (
+            webhook_signature(file["secret"], case["timestamp"], canonical)
+            == (case["expected_canonical"])
+        )
+
+
+RUNNERS: dict[str, Runner] = {
+    "hmac.request": run_hmac_request,
+    "hmac.multipart": run_hmac_request,
+    "hmac.timestamped": run_hmac_timestamped,
+    "hmac.webhook": run_hmac_webhook,
+}
+
+SKIPS: dict[str, str] = {}
+"""Kinds of the manifest this SDK does not implement, each with its reason. A SHOULD feature only
+(`pagination.iterate`); the SDK implements all of them, so this is empty."""
+
+PENDING = {
+    "error.response",
+    "error.transport",
+    "webhook.verify",
+    "webhook.sign",
+    "retry.sequence",
+    "path.segment",
+    "pagination.iterate",
+}
+"""Kinds whose runner a later task writes."""
+
+
+def run_case(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -> None:
+    """Dispatch on the case's kind; a kind the table does not know fails."""
+    kind = case.get("kind")
+    runner = RUNNERS.get(kind) if isinstance(kind, str) else None
+    if runner is not None:
+        runner(file, case, sdk)
+    elif kind in PENDING:
+        pytest.skip(f"runner pending: {kind}")
+    else:
+        pytest.fail(f"unknown fixture kind {kind!r}")
+
+
+# --- a small JSON Schema validator for the vendored schemas ---------------------------------------
+
+
+def schema_errors(
+    schema: dict[str, Any], value: Any, root: dict[str, Any], where: str = "$"
+) -> list[str]:
+    """The subset of JSON Schema the standard's schemas use."""
+    if "$ref" in schema:
+        target: Any = root
+        for part in schema["$ref"].removeprefix("#/").split("/"):
+            target = target[part]
+        return schema_errors(target, value, root, where)
+    if "oneOf" in schema:
+        matching = [s for s in schema["oneOf"] if not schema_errors(s, value, root, where)]
+        return [] if len(matching) == 1 else [f"{where}: matches {len(matching)} of oneOf"]
+    problems: list[str] = []
+    kind = schema.get("type")
+    checks: dict[str, Callable[[Any], bool]] = {
+        "object": lambda v: isinstance(v, dict),
+        "array": lambda v: isinstance(v, list),
+        "string": lambda v: isinstance(v, str),
+        "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+        "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+        "boolean": lambda v: isinstance(v, bool),
+        "null": lambda v: v is None,
+    }
+    if kind is not None:
+        kinds = kind if isinstance(kind, list) else [kind]
+        if not any(checks[k](value) for k in kinds):
+            return [f"{where}: expected {kind}"]
+    if "const" in schema and value != schema["const"]:
+        problems.append(f"{where}: expected {schema['const']!r}")
+    if "enum" in schema and value not in schema["enum"]:
+        problems.append(f"{where}: not one of {schema['enum']}")
+    if isinstance(value, str):
+        if len(value) < schema.get("minLength", 0):
+            problems.append(f"{where}: too short")
+        if "pattern" in schema and not re.search(schema["pattern"], value):
+            problems.append(f"{where}: does not match {schema['pattern']}")
+    is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if is_number and value < schema.get("minimum", float("-inf")):
+        problems.append(f"{where}: below the minimum")
+    if isinstance(value, list):
+        if len(value) < schema.get("minItems", 0):
+            problems.append(f"{where}: too few items")
+        if "items" in schema:
+            for index, item in enumerate(value):
+                problems += schema_errors(schema["items"], item, root, f"{where}[{index}]")
+    if isinstance(value, dict):
+        properties = schema.get("properties", {})
+        for name in schema.get("required", []):
+            if name not in value:
+                problems.append(f"{where}: missing {name}")
+        for name, item in value.items():
+            if name in properties:
+                problems += schema_errors(properties[name], item, root, f"{where}.{name}")
+            elif isinstance(schema.get("additionalProperties"), dict):
+                problems += schema_errors(
+                    schema["additionalProperties"], item, root, f"{where}.{name}"
+                )
+            elif schema.get("additionalProperties") is False:
+                problems.append(f"{where}: unexpected {name}")
+    return problems
+
+
+def read_schema(name: str) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((STANDARD / "schemas" / name).read_text(encoding="utf-8"))
+    return data
+
+
+# --- integrity ----------------------------------------------------------------------------------
+
+
+def test_vendored_files_match_the_manifest() -> None:
+    listed = set(MANIFEST["files"])
+    for name, entry in MANIFEST["files"].items():
+        data = (STANDARD / name).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == entry["sha256"], name
+    present = {
+        path.relative_to(STANDARD).as_posix() for path in STANDARD.rglob("*") if path.is_file()
+    }
+    assert present == listed | {"manifest.json"}
+
+
+def test_the_manifest_is_valid_against_its_schema() -> None:
+    schema = read_schema("manifest.schema.json")
+    assert schema_errors(schema, MANIFEST, schema) == []
+
+
+def test_every_fixture_is_valid_against_its_schema() -> None:
+    for path, entry in MANIFEST["files"].items():
+        if "kinds" not in entry:
+            continue
+        name = path.removeprefix("fixtures/")
+        schema = read_schema(name.replace(".json", ".schema.json"))
+        assert schema_errors(schema, load(name), schema) == [], name
+
+
+def test_the_vendored_standard_is_version_1() -> None:
+    assert MANIFEST["standard"] == "1"
+
+
+def test_case_names_are_unique_within_a_kind() -> None:
+    names = [(file, case["kind"], case["name"]) for file, _, case in all_cases()]
+    assert len(names) == len(set(names))
+
+
+def test_the_dispatch_table_is_the_manifest_kinds_minus_the_named_skips() -> None:
+    assert not set(SKIPS) - manifest_kinds()
+    assert not set(RUNNERS) & set(SKIPS)
+    assert not set(RUNNERS) & PENDING
+    assert set(RUNNERS) | PENDING == manifest_kinds() - set(SKIPS)
+
+
+def test_every_case_has_a_kind_the_dispatch_table_knows() -> None:
+    table = set(RUNNERS) | PENDING
+    assert {case["kind"] for _, _, case in all_cases()} <= table | set(SKIPS)
+
+
+def test_an_unknown_kind_fails() -> None:
+    with pytest.raises(pytest.fail.Exception, match=r"unknown fixture kind 'x\.unknown-kind'"):
+        run_case({}, {"kind": "x.unknown-kind", "name": "unknown kind"}, Harness("sync"))
+
+
+def test_gitattributes_pin_the_bytes() -> None:
+    lines = (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+    for line in (
+        "tests/sdk-standard/** -text",
+        "AGENTS.md text eol=lf",
+        "src/proofage/_facts.py text eol=lf",
+    ):
+        assert line in lines
+
+
+def _case_id(item: tuple[str, dict[str, Any], dict[str, Any]]) -> str:
+    return f"{item[0]}:{item[2]['kind']}:{item[2]['name']}"
+
+
+@pytest.mark.parametrize("item", all_cases(), ids=_case_id)
+def test_case(item: tuple[str, dict[str, Any], dict[str, Any]]) -> None:
+    _file, data, case = item
+    run_case(data, case, Harness("sync"))

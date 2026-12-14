@@ -1,0 +1,170 @@
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "sync_spec.py"
+
+
+def load_script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("sync_spec", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+sync = load_script()
+
+FILES = {
+    "fixtures/a.json": b'{"version":1}\r\n',
+    "schemas/a.schema.json": b'{"type":"object"}\n',
+    "shared/b.md": b"Line one\nLine two\n",
+}
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def build_standard(
+    root: Path,
+    files: dict[str, bytes] | None = None,
+    *,
+    standard: str = "1",
+    extra: dict[str, str] | None = None,
+) -> Path:
+    """A small standard tree in `root`: the files and a manifest listing them."""
+    files = FILES if files is None else files
+    listed: dict[str, dict[str, object]] = {}
+    for name, data in files.items():
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        listed[name] = {"sha256": sha(data)}
+    for name, digest in (extra or {}).items():
+        listed[name] = {"sha256": digest}
+    (root / "manifest.json").write_text(
+        json.dumps({"standard": standard, "files": listed}), encoding="utf-8"
+    )
+    return root
+
+
+def test_sync_copies_the_listed_files_byte_for_byte(tmp_path: Path) -> None:
+    source = build_standard(tmp_path / "src")
+    destination = tmp_path / "dst"
+    written = sync.sync_standard(str(source), destination)
+    assert sorted(written) == sorted([*FILES, "manifest.json"])
+    for name, data in FILES.items():
+        assert (destination / name).read_bytes() == data
+    assert (destination / "manifest.json").read_bytes() == (source / "manifest.json").read_bytes()
+
+
+def test_sync_refuses_a_file_whose_hash_differs_and_writes_nothing(tmp_path: Path) -> None:
+    source = build_standard(tmp_path / "src")
+    (source / "shared/b.md").write_bytes(b"tampered\n")
+    destination = tmp_path / "dst"
+    with pytest.raises(ValueError, match=r"shared/b\.md"):
+        sync.sync_standard(str(source), destination)
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["../x.json", "/etc/x", "fixtures/sub/x.json", "fixtures/..", "fixtures/", "other/x.json"],
+)
+def test_sync_refuses_a_path_outside_fixtures_schemas_and_shared(tmp_path: Path, path: str) -> None:
+    source = build_standard(tmp_path / "src", extra={path: sha(b"x")})
+    destination = tmp_path / "dst"
+    with pytest.raises(ValueError, match="outside"):
+        sync.sync_standard(str(source), destination)
+    assert not destination.exists()
+    assert not (tmp_path / "x.json").exists()
+
+
+def test_sync_refuses_another_standard_version(tmp_path: Path) -> None:
+    source = build_standard(tmp_path / "src", standard="2")
+    destination = tmp_path / "dst"
+    with pytest.raises(ValueError, match="standard"):
+        sync.sync_standard(str(source), destination)
+    assert not destination.exists()
+
+
+def test_sync_removes_a_vendored_file_the_manifest_dropped(tmp_path: Path) -> None:
+    source = build_standard(tmp_path / "src")
+    destination = tmp_path / "dst"
+    (destination / "fixtures").mkdir(parents=True)
+    (destination / "fixtures" / "old.json").write_text("{}", encoding="utf-8")
+    (destination / "shared").mkdir()
+    (destination / "shared" / "old.md").write_text("x", encoding="utf-8")
+    sync.sync_standard(str(source), destination)
+    assert not (destination / "fixtures" / "old.json").exists()
+    assert not (destination / "shared" / "old.md").exists()
+    assert (destination / "fixtures" / "a.json").exists()
+
+
+def test_check_reports_a_changed_spec_and_a_changed_manifest(tmp_path: Path) -> None:
+    source = build_standard(tmp_path / "src")
+    destination = tmp_path / "dst"
+    sync.sync_standard(str(source), destination)
+    spec_source = tmp_path / "live.json"
+    spec_source.write_text('{"openapi":"3.1.0"}', encoding="utf-8")
+    bundled = tmp_path / "bundled.json"
+    bundled.write_text('{"openapi":"3.0.0"}', encoding="utf-8")
+    (destination / "manifest.json").write_text("{}", encoding="utf-8")
+    problems = sync.check(
+        str(spec_source),
+        str(source),
+        spec_path=bundled,
+        standard_dir=destination,
+    )
+    assert len(problems) == 2
+    assert "openapi.json" in problems[0]
+    assert "manifest.json" in problems[1]
+
+
+def test_check_is_empty_when_nothing_differs(tmp_path: Path) -> None:
+    source = build_standard(tmp_path / "src")
+    destination = tmp_path / "dst"
+    sync.sync_standard(str(source), destination)
+    spec = tmp_path / "spec.json"
+    spec.write_text('{"openapi":"3.1.0"}', encoding="utf-8")
+    assert (
+        sync.check(
+            str(spec), str(source), latest_tag="v1", spec_path=spec, standard_dir=destination
+        )
+        == []
+    )
+
+
+def test_check_without_a_standard_source_compares_only_the_spec(tmp_path: Path) -> None:
+    spec = tmp_path / "spec.json"
+    spec.write_text("{}", encoding="utf-8")
+    assert sync.check(str(spec), None, spec_path=spec, standard_dir=tmp_path / "none") == []
+
+
+def test_check_reports_a_newer_standard_tag(tmp_path: Path) -> None:
+    source = build_standard(tmp_path / "src")
+    destination = tmp_path / "dst"
+    sync.sync_standard(str(source), destination)
+    spec = tmp_path / "spec.json"
+    spec.write_text("{}", encoding="utf-8")
+    problems = sync.check(
+        str(spec), str(source), latest_tag="v2", spec_path=spec, standard_dir=destination
+    )
+    assert len(problems) == 1
+    assert "v2" in problems[0] and "v1" in problems[0]
+
+
+def test_latest_standard_tag_is_the_highest_number() -> None:
+    lines = "\n".join(
+        f"{'a' * 40}\trefs/tags/{tag}" for tag in ["v1", "v2", "v10", "v9", "v1.1", "nightly"]
+    )
+    assert sync.latest_standard_tag(lines) == "v10"
+    assert sync.latest_standard_tag("") is None
+    assert sync.latest_standard_tag(f"{'a' * 40}\trefs/tags/nightly\n") is None

@@ -76,7 +76,7 @@ packages = ["src/proofage"]
 "AGENTS.md" = "proofage/AGENTS.md"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/proofage", "tests", "runtimes", "examples", "AGENTS.md", "README.md", "CHANGELOG.md", "LICENSE"]
+include = ["src/proofage", "scripts", "tests", "runtimes", "examples", "AGENTS.md", "README.md", "CHANGELOG.md", "LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

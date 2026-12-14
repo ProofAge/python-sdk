@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import base64
-import json
-from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
 
@@ -10,45 +7,16 @@ import pytest
 
 from proofage._signing import (
     build_query,
-    canonical_multipart_request,
     canonical_request,
     rawurlencode,
     serialize_json_body,
-    sign,
-    timestamped_canonical,
     to_multipart_fields,
-    webhook_signature,
 )
 
-VECTORS: dict[str, Any] = json.loads(
-    (Path(__file__).parent / "fixtures" / "hmac-vectors.json").read_text(encoding="utf-8")
-)
-SECRET: str = VECTORS["secret"]
+from .test_standard import load
 
-
-@pytest.mark.parametrize("vector", VECTORS["json"], ids=lambda v: v["name"])
-def test_json_vectors(vector: dict[str, Any]) -> None:
-    canonical = canonical_request(
-        vector["method"], vector["path"], vector["body"], vector.get("query", "")
-    )
-    assert canonical == vector["canonical"]
-    assert sign(SECRET, canonical) == vector["expected"]
-
-
-@pytest.mark.parametrize("vector", VECTORS["multipart"], ids=lambda v: v["name"])
-def test_multipart_vectors(vector: dict[str, Any]) -> None:
-    files = [base64.b64decode(f["content_base64"]) for f in vector["files"]]
-    canonical = canonical_multipart_request(
-        vector["method"], vector["path"], vector["fields"], files
-    )
-    assert canonical == vector["canonical"]
-    assert sign(SECRET, canonical) == vector["expected"]
-
-
-@pytest.mark.parametrize("vector", VECTORS["webhook"], ids=lambda v: v["name"])
-def test_webhook_vectors(vector: dict[str, Any]) -> None:
-    payload = vector["payload"].encode("utf-8")
-    assert webhook_signature(SECRET, vector["timestamp"], payload) == vector["expected"]
+# The vectors themselves run in tests/test_standard.py (kinds hmac.*).
+VECTORS: dict[str, Any] = load("hmac-vectors.json")
 
 
 def test_built_query_is_already_normalised() -> None:
@@ -105,24 +73,3 @@ def test_multipart_fields_are_the_strings_that_go_on_the_wire() -> None:
         "device_info": '{"os":"iOS","ua":"Mozilla/5.0 (é)"}',
         "telemetry": "[1,2]",
     }
-
-
-def test_there_are_twelve_timestamped_vectors() -> None:
-    assert len(VECTORS["timestamped"]) == 12
-    assert {v["form"] for v in VECTORS["timestamped"]} == {"json", "multipart"}
-
-
-@pytest.mark.parametrize("vector", VECTORS["timestamped"], ids=lambda v: v["name"])
-def test_timestamped_vectors(vector: dict[str, Any]) -> None:
-    if vector["form"] == "multipart":
-        files = [base64.b64decode(f["content_base64"]) for f in vector["files"]]
-        legacy = canonical_multipart_request(
-            vector["method"], vector["path"], vector["fields"], files
-        )
-    else:
-        legacy = canonical_request(
-            vector["method"], vector["path"], vector["body"], vector.get("query", "")
-        )
-    canonical = timestamped_canonical(vector["timestamp"], legacy)
-    assert canonical == vector["canonical"]
-    assert sign(SECRET, canonical) == vector["expected"]

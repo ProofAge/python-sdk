@@ -2,7 +2,7 @@
 
 The server recomputes the same string from the request it receives
 (`VerifyHmacSignature` in the app), so every rule here is pinned by the golden
-vectors in `tests/fixtures/hmac-vectors.json`.
+vectors in `tests/sdk-standard/fixtures/hmac-vectors.json`.
 """
 
 from __future__ import annotations

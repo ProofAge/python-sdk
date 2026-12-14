@@ -7,7 +7,7 @@
 #                                         public.ecr.aws/lambda/python:<python>
 #   runtimes/run.sh pyodide <pyodide version>   Pyodide in Node (needs node and npm)
 #
-# The wheel comes from dist/ (`uv build`); the golden vectors from tests/fixtures.
+# The wheel comes from dist/ (`uv build`); the golden vectors from tests/sdk-standard.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -28,7 +28,7 @@ case "$mode" in
     uv pip install -q --python "$py" "$wheel" trio
     flags=(-I)
     case "$python" in *t) flags+=(-X gil=0);; esac
-    "$py" "${flags[@]}" runtimes/smoke.py tests/fixtures/hmac-vectors.json
+    "$py" "${flags[@]}" runtimes/smoke.py tests/sdk-standard/fixtures/hmac-vectors.json
     ;;
   docker)
     image="${1:?image}"
@@ -37,7 +37,7 @@ case "$mode" in
       set -e
       python -m venv /tmp/venv
       /tmp/venv/bin/pip install -q --disable-pip-version-check --only-binary=:all: /src/'"$wheel"' trio
-      /tmp/venv/bin/python -I /src/runtimes/smoke.py /src/tests/fixtures/hmac-vectors.json'
+      /tmp/venv/bin/python -I /src/runtimes/smoke.py /src/tests/sdk-standard/fixtures/hmac-vectors.json'
     ;;
   lambda)
     python="${1:-3.12}"
@@ -46,7 +46,7 @@ case "$mode" in
       --python-version "$python" --only-binary :all: "$wheel" trio
     docker run --rm --platform linux/amd64 --entrypoint python \
       -e PYTHONPATH=/var/task -v "$bundle":/var/task:ro -v "$root":/src:ro \
-      "public.ecr.aws/lambda/python:$python" /src/runtimes/smoke.py /src/tests/fixtures/hmac-vectors.json
+      "public.ecr.aws/lambda/python:$python" /src/runtimes/smoke.py /src/tests/sdk-standard/fixtures/hmac-vectors.json
     ;;
   pyodide)
     version="${1:?pyodide version}"
