@@ -85,13 +85,9 @@ def read_manifest(raw: bytes) -> dict[str, str]:
     return hashes
 
 
-def sync_standard(source: str, destination: Path) -> list[str]:
-    """Vendor the standard from `source` (a directory or a URL base) into `destination`.
-
-    Every file is read and checked against the manifest's sha256 before anything is written, and
-    the bytes are written unchanged. Files under fixtures/, schemas/ and shared/ that the manifest
-    does not list are removed. Returns the written paths, `manifest.json` included.
-    """
+def fetch_standard(source: str) -> tuple[bytes, dict[str, bytes]]:
+    """Read the manifest and every file it lists from `source` (a directory or a URL base),
+    checking each file's sha256, and return them without writing anything."""
     manifest_bytes = read_bytes(join(source, "manifest.json"))
     hashes = read_manifest(manifest_bytes)
     contents: dict[str, bytes] = {}
@@ -100,7 +96,15 @@ def sync_standard(source: str, destination: Path) -> list[str]:
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError(f"{name} does not match the sha256 in the manifest")
         contents[name] = data
+    return manifest_bytes, contents
 
+
+def write_standard(
+    manifest_bytes: bytes, contents: dict[str, bytes], destination: Path
+) -> list[str]:
+    """Write what `fetch_standard` returned, byte for byte, and remove the files under
+    fixtures/, schemas/ and shared/ that the manifest does not list. Returns the written paths,
+    `manifest.json` included."""
     for name, data in contents.items():
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -116,6 +120,13 @@ def sync_standard(source: str, destination: Path) -> list[str]:
     return [*contents, "manifest.json"]
 
 
+def sync_standard(source: str, destination: Path) -> list[str]:
+    """Vendor the standard from `source` into `destination`: everything is read and verified
+    first, so a failure writes nothing."""
+    manifest_bytes, contents = fetch_standard(source)
+    return write_standard(manifest_bytes, contents, destination)
+
+
 def latest_standard_tag(lines: str) -> str | None:
     """The highest `v<N>` among the `refs/tags/v<N>` lines of `git ls-remote --tags` output,
     compared as a number (v10 is above v9). Other tags are ignored."""
@@ -127,21 +138,21 @@ def latest_standard_tag(lines: str) -> str | None:
     return None if highest is None else f"v{highest}"
 
 
-def check(
-    spec_source: str,
+def spec_differences(spec_source: str, spec_path: Path | None = None) -> list[str]:
+    path = DESTINATION if spec_path is None else spec_path
+    if path.read_bytes() != read_bytes(spec_source):
+        return [f"The bundled openapi.json differs from {spec_source}"]
+    return []
+
+
+def standard_differences(
     standard_source: str | None,
     latest_tag: str | None = None,
-    *,
-    spec_path: Path = DESTINATION,
-    standard_dir: Path = STANDARD_DIR,
+    standard_dir: Path | None = None,
 ) -> list[str]:
-    """The differences between what is bundled and what is live; empty when there are none.
-
-    `standard_source` None skips the standard (no released tag to compare with).
-    """
+    """`standard_source` None skips the manifest comparison (no released tag to compare with)."""
+    folder = STANDARD_DIR if standard_dir is None else standard_dir
     problems: list[str] = []
-    if spec_path.read_bytes() != read_bytes(spec_source):
-        problems.append(f"The bundled openapi.json differs from {spec_source}")
     if latest_tag is not None and latest_tag != STANDARD_TAG:
         problems.append(
             f"The standard is at {latest_tag}, this SDK vendors {STANDARD_TAG}: "
@@ -149,10 +160,24 @@ def check(
         )
     if standard_source is not None:
         live = read_bytes(join(standard_source, "manifest.json"))
-        vendored = standard_dir / "manifest.json"
+        vendored = folder / "manifest.json"
         if not vendored.exists() or vendored.read_bytes() != live:
             problems.append(f"The vendored manifest.json differs from {standard_source}")
     return problems
+
+
+def check(
+    spec_source: str,
+    standard_source: str | None,
+    latest_tag: str | None = None,
+    *,
+    spec_path: Path | None = None,
+    standard_dir: Path | None = None,
+) -> list[str]:
+    """The differences between what is bundled and what is live; empty when there are none."""
+    return spec_differences(spec_source, spec_path) + standard_differences(
+        standard_source, latest_tag, standard_dir
+    )
 
 
 def remote_tags() -> str:
@@ -169,27 +194,35 @@ def remote_tags() -> str:
 
 
 def run_check() -> int:
+    """The spec is compared first and its result printed whatever happens to the standard, so a
+    failing run still says whether the spec drifted. A standard that cannot be reached (a missing
+    repository included) is a failure."""
+    failed = False
+    try:
+        for problem in spec_differences(SOURCE):
+            print(problem)
+            failed = True
+    except (OSError, ValueError) as error:
+        print(f"Could not compare the spec with {SOURCE}: {error}", file=sys.stderr)
+        failed = True
+
     local = os.environ.get("PROOFAGE_STANDARD_SRC")
     latest: str | None = None
     standard_source = local
-    if local is None:
-        try:
-            latest = latest_standard_tag(remote_tags())
-        except (OSError, subprocess.SubprocessError) as error:
-            print(f"Could not list the standard's tags: {error}", file=sys.stderr)
-            return 1
-        if latest is None:
-            print("No released standard tag yet (no v<N> tag): comparing the spec only.")
-        else:
-            standard_source = f"{STANDARD_REPO_RAW}/{latest}"
     try:
-        problems = check(SOURCE, standard_source, latest)
-    except (OSError, ValueError) as error:
-        print(f"Could not compare: {error}", file=sys.stderr)
-        return 1
-    for problem in problems:
-        print(problem)
-    return 1 if problems else 0
+        if local is None:
+            latest = latest_standard_tag(remote_tags())
+            if latest is None:
+                print("No released standard tag yet (no v<N> tag): the standard is skipped.")
+            else:
+                standard_source = f"{STANDARD_REPO_RAW}/{latest}"
+        for problem in standard_differences(standard_source, latest):
+            print(problem)
+            failed = True
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"Could not compare the standard: {error}", file=sys.stderr)
+        failed = True
+    return 1 if failed else 0
 
 
 def main() -> int:
@@ -198,20 +231,22 @@ def main() -> int:
     if sys.argv[1:]:
         print("usage: sync_spec.py [--check]", file=sys.stderr)
         return 2
+    standard = os.environ.get("PROOFAGE_STANDARD_SRC") or f"{STANDARD_REPO_RAW}/{STANDARD_TAG}"
+    # Fetch and verify everything first: a failure leaves the tree untouched.
     try:
         body = read_bytes(SOURCE)
         json.loads(body)
     except (OSError, ValueError) as error:
         print(f"Could not read the spec from {SOURCE}: {error}", file=sys.stderr)
         return 1
+    try:
+        manifest_bytes, contents = fetch_standard(standard)
+    except (OSError, ValueError) as error:
+        print(f"Could not fetch the standard from {standard}: {error}", file=sys.stderr)
+        return 1
     DESTINATION.write_bytes(body)
     print(f"Synced spec: {SOURCE} -> {DESTINATION}")
-    standard = os.environ.get("PROOFAGE_STANDARD_SRC") or f"{STANDARD_REPO_RAW}/{STANDARD_TAG}"
-    try:
-        written = sync_standard(standard, STANDARD_DIR)
-    except (OSError, ValueError) as error:
-        print(f"Could not sync the standard from {standard}: {error}", file=sys.stderr)
-        return 1
+    written = write_standard(manifest_bytes, contents, STANDARD_DIR)
     print(f"Synced standard {STANDARD_TAG}: {standard} -> {STANDARD_DIR} ({len(written)} files)")
     return 0
 

@@ -191,3 +191,72 @@ def test_the_check_fails_when_the_tags_cannot_be_listed(
     monkeypatch.delenv("PROOFAGE_STANDARD_SRC", raising=False)
     monkeypatch.setattr(sync, "remote_tags", broken)
     assert sync.run_check() == 1
+
+
+def test_the_check_reports_the_spec_before_a_standard_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    live = tmp_path / "live.json"
+    live.write_text('{"changed":true}', encoding="utf-8")
+    bundled = tmp_path / "bundled.json"
+    bundled.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(sync, "SOURCE", str(live))
+    monkeypatch.setattr(sync, "DESTINATION", bundled)
+    monkeypatch.setenv("PROOFAGE_STANDARD_SRC", str(tmp_path / "missing-standard"))
+    assert sync.run_check() == 1
+    captured = capsys.readouterr()
+    assert "openapi.json differs" in captured.out
+    assert "Could not compare the standard" in captured.err
+
+
+def test_the_check_still_fails_when_the_standard_repository_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = tmp_path / "spec.json"
+    spec.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(sync, "SOURCE", str(spec))
+    monkeypatch.setattr(sync, "DESTINATION", spec)
+    monkeypatch.delenv("PROOFAGE_STANDARD_SRC", raising=False)
+
+    def missing() -> str:
+        raise OSError("repository not found")
+
+    monkeypatch.setattr(sync, "remote_tags", missing)
+    assert sync.run_check() == 1
+    assert "repository not found" in capsys.readouterr().err
+
+
+def test_a_failed_standard_fetch_leaves_the_tree_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live = tmp_path / "live.json"
+    live.write_text('{"new":true}', encoding="utf-8")
+    bundled = tmp_path / "bundled.json"
+    bundled.write_text('{"old":true}', encoding="utf-8")
+    vendored = tmp_path / "vendored"
+    monkeypatch.setattr(sync, "SOURCE", str(live))
+    monkeypatch.setattr(sync, "DESTINATION", bundled)
+    monkeypatch.setattr(sync, "STANDARD_DIR", vendored)
+    monkeypatch.setenv("PROOFAGE_STANDARD_SRC", str(tmp_path / "missing-standard"))
+    monkeypatch.setattr(sync.sys, "argv", ["sync_spec.py"])
+    assert sync.main() == 1
+    assert bundled.read_text(encoding="utf-8") == '{"old":true}'
+    assert not vendored.exists()
+
+
+def test_a_successful_sync_writes_the_spec_and_the_standard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live = tmp_path / "live.json"
+    live.write_text('{"new":true}', encoding="utf-8")
+    bundled = tmp_path / "bundled.json"
+    source = build_standard(tmp_path / "src")
+    vendored = tmp_path / "vendored"
+    monkeypatch.setattr(sync, "SOURCE", str(live))
+    monkeypatch.setattr(sync, "DESTINATION", bundled)
+    monkeypatch.setattr(sync, "STANDARD_DIR", vendored)
+    monkeypatch.setenv("PROOFAGE_STANDARD_SRC", str(source))
+    monkeypatch.setattr(sync.sys, "argv", ["sync_spec.py"])
+    assert sync.main() == 0
+    assert bundled.read_text(encoding="utf-8") == '{"new":true}'
+    assert (vendored / "manifest.json").exists()
