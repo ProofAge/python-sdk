@@ -71,6 +71,7 @@ class AsyncProofAge:
         retry_attempts: int | None = None,
         retry_delay: float | None = None,
         download_retry_attempts: int | None = None,
+        retry_after_cap: float | None = None,
         sdk_tokens: Sequence[str] = (),
         user_agent: str | None = None,
         http_client: httpx.AsyncClient | None = None,
@@ -84,6 +85,7 @@ class AsyncProofAge:
             retry_attempts=retry_attempts,
             retry_delay=retry_delay,
             download_retry_attempts=download_retry_attempts,
+            retry_after_cap=retry_after_cap,
             sdk_tokens=sdk_tokens,
             user_agent=user_agent,
             client_headers=http_client.headers if http_client is not None else None,
@@ -280,7 +282,9 @@ class AsyncProofAge:
                     keyed=prepared.idempotency_key is not None,
                     text=response.text,
                 )
-                and within_retry_after_cap(response.status_code, retry_after, response.text)
+                and within_retry_after_cap(
+                    self._config, response.status_code, retry_after, response.text
+                )
             ):
                 await self._sleep(
                     retry_delay(self._config, attempt, response.status_code, retry_after)

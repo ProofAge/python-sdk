@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -14,6 +15,7 @@ from proofage._transport import parse_retry_after
 from proofage._version import __version__
 from proofage.errors import (
     AuthenticationError,
+    ConflictError,
     RateLimitError,
     ServerError,
     TransportError,
@@ -291,3 +293,76 @@ def test_the_secret_never_leaves_the_client(sdk: Harness, api: respx.MockRouter)
     request = route.calls.last.request
     assert SECRET_KEY.encode() not in request.content
     assert all(SECRET_KEY not in value for value in request.headers.values())
+
+
+IN_PROGRESS = {"error": {"code": "IDEMPOTENCY_KEY_IN_PROGRESS", "message": "Still running."}}
+
+
+def test_a_lower_cap_raises_a_429_sooner(sdk: Harness, api: respx.MockRouter) -> None:
+    route = api.get("/workspace").respond(429, headers={"Retry-After": "10"})
+    with pytest.raises(RateLimitError) as raised:
+        sdk.call(lambda c: c._get("workspace"), retry_after_cap=5)
+    assert route.call_count == 1
+    assert sdk.sleeps == []
+    assert raised.value.retry_after == 10.0
+
+
+def test_a_higher_cap_waits_longer(sdk: Harness, api: respx.MockRouter) -> None:
+    route = api.get("/workspace").mock(
+        side_effect=[
+            httpx.Response(429, headers={"Retry-After": "90"}),
+            httpx.Response(200, json={}),
+        ]
+    )
+    sdk.call(lambda c: c._get("workspace"), retry_after_cap=120)
+    assert route.call_count == 2
+    assert sdk.sleeps == [90.0]
+
+
+def test_the_cap_also_bounds_a_key_in_progress(sdk: Harness, api: respx.MockRouter) -> None:
+    route = api.post("/verifications").respond(409, headers={"Retry-After": "61"}, json=IN_PROGRESS)
+    with pytest.raises(ConflictError) as raised:
+        sdk.call(lambda c: c.verifications.create(idempotency_key="k"))
+    assert raised.value.code == "IDEMPOTENCY_KEY_IN_PROGRESS"
+    assert route.call_count == 1
+    assert sdk.sleeps == []
+
+
+def test_a_cap_of_zero_never_waits(sdk: Harness, api: respx.MockRouter) -> None:
+    route = api.get("/workspace").respond(429, headers={"Retry-After": "1"})
+    with pytest.raises(RateLimitError):
+        sdk.call(lambda c: c._get("workspace"), retry_after_cap=0)
+    assert route.call_count == 1
+    assert sdk.sleeps == []
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "DELETE"])
+def test_a_429_without_retry_after_backs_off_on_every_method(
+    sdk: Harness, api: respx.MockRouter, method: str
+) -> None:
+    route = api.route(method=method, path="/workspace").mock(
+        side_effect=[httpx.Response(429), httpx.Response(200, json={})]
+    )
+    sdk.call(lambda c: c._get("workspace") if method == "GET" else _other(c, method))
+    assert route.call_count == 2
+    assert sdk.sleeps and all(wait > 0 for wait in sdk.sleeps)
+
+
+def _other(client: Any, method: str) -> Any:
+    return client._post_empty("workspace") if method == "POST" else client._delete("workspace")
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_reauth_rate_limited_is_raised_at_once_without_a_wait(
+    sdk: Harness, api: respx.MockRouter, method: str
+) -> None:
+    body = {"error": {"code": "REAUTH_RATE_LIMITED", "message": "Too many re-checks."}}
+    route = api.route(method=method, path="/workspace").respond(
+        429, headers={"Retry-After": "30"}, json=body
+    )
+    with pytest.raises(RateLimitError) as raised:
+        sdk.call(lambda c: c._get("workspace") if method == "GET" else _other(c, method))
+    assert raised.value.code == "REAUTH_RATE_LIMITED"
+    assert raised.value.retry_after is None
+    assert route.call_count == 1
+    assert sdk.sleeps == []

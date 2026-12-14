@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import platform
 import re
@@ -14,6 +15,8 @@ from .errors import ConfigurationError
 
 DEFAULT_BASE_URL = "https://api.proofage.net"
 DEFAULT_VERSION = "v1"
+DEFAULT_RETRY_AFTER_CAP = 60.0
+"""Seconds: the longest `Retry-After` the client waits out before it raises the error."""
 SDK_HEADER = "X-ProofAge-Sdk"
 OWN_TOKEN_NAME = "python"
 
@@ -34,6 +37,7 @@ class ClientConfig:
     retry_attempts: int
     retry_delay: float
     download_retry_attempts: int
+    retry_after_cap: float
     sdk_header: str
     user_agent: str | None
 
@@ -135,6 +139,7 @@ def resolve_config(
     retry_attempts: int | None,
     retry_delay: float | None,
     download_retry_attempts: int | None,
+    retry_after_cap: float | None = None,
     sdk_tokens: Sequence[str],
     user_agent: str | None,
     client_headers: Mapping[str, str] | None,
@@ -163,6 +168,12 @@ def resolve_config(
         )
     )
 
+    cap = _first(
+        retry_after_cap,
+        _env_number("PROOFAGE_RETRY_AFTER_CAP", float),
+        default=DEFAULT_RETRY_AFTER_CAP,
+    )
+
     if resolved_timeout <= 0:
         raise ConfigurationError("timeout must be greater than 0 seconds")
     if attempts < 1:
@@ -171,6 +182,8 @@ def resolve_config(
         raise ConfigurationError("retry_delay must not be negative")
     if download_attempts < 1:
         raise ConfigurationError("download_retry_attempts must be at least 1")
+    if math.isnan(cap) or cap < 0:
+        raise ConfigurationError("retry_after_cap must be a number of seconds, 0 or more")
 
     return ClientConfig(
         api_key=key,
@@ -183,6 +196,7 @@ def resolve_config(
         retry_attempts=attempts,
         retry_delay=delay,
         download_retry_attempts=download_attempts,
+        retry_after_cap=cap,
         sdk_header=build_sdk_header(sdk_tokens),
         user_agent=_choose_user_agent(user_agent, client_headers),
     )

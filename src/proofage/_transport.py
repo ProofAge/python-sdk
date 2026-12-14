@@ -109,6 +109,8 @@ def error_for_response(status: int, text: str, retry_after: float | None = None)
             response_body=text,
         )
     if status == 429:
+        if code in NOT_WORTH_RETRYING_429:
+            retry_after = None  # clears over hours: no wait to advise
         return RateLimitError(
             message,
             retry_after=retry_after,
@@ -372,9 +374,6 @@ def retry_delay(
     return config.retry_delay * (attempt + 1)
 
 
-MAX_RETRY_AFTER = 60.0
-"""A 429 asking for a longer wait is raised at once rather than slept on in-process."""
-
 M = TypeVar("M", bound=BaseModel)
 
 
@@ -382,13 +381,15 @@ NOT_WORTH_RETRYING_429 = frozenset({"REAUTH_RATE_LIMITED"})
 """429 codes that clear over hours, not seconds: waiting in-process cannot help."""
 
 
-def within_retry_after_cap(status: int, retry_after: float | None, text: str = "") -> bool:
+def within_retry_after_cap(
+    config: ClientConfig, status: int, retry_after: float | None, text: str = ""
+) -> bool:
     """False when a 429 (or a 409 in progress) should be raised at once: its `Retry-After` is
-    longer than the SDK will block a caller for, or its code (`REAUTH_RATE_LIMITED`) says a
-    retry cannot help."""
+    longer than the cap (`retry_after_cap`, 60 seconds by default), or its code
+    (`REAUTH_RATE_LIMITED`) says a retry cannot help."""
     if status not in (409, 429):
         return True
-    if retry_after is not None and retry_after > MAX_RETRY_AFTER:
+    if retry_after is not None and retry_after > config.retry_after_cap:
         return False
     return status != 429 or parse_error_body(text)[1] not in NOT_WORTH_RETRYING_429
 

@@ -29,6 +29,7 @@ def config(**overrides: Any) -> Any:
         "retry_attempts": None,
         "retry_delay": None,
         "download_retry_attempts": None,
+        "retry_after_cap": None,
         "sdk_tokens": (),
         "user_agent": None,
         "client_headers": None,
@@ -193,3 +194,26 @@ def test_the_sync_client_explains_that_pyodide_needs_the_async_one(
         ProofAge(api_key="pk", secret_key="sk")
     # A caller-supplied client is the caller's business.
     assert ProofAge(api_key="pk", secret_key="sk", http_client=httpx.Client())
+
+
+def test_the_cap_defaults_to_60_seconds() -> None:
+    assert config().retry_after_cap == 60.0
+
+
+@pytest.mark.parametrize("value", [-1, -0.5, float("nan")])
+def test_cap_validation(value: float) -> None:
+    with pytest.raises(ConfigurationError, match="retry_after_cap"):
+        config(retry_after_cap=value)
+    assert config(retry_after_cap=0).retry_after_cap == 0.0
+
+
+def test_the_cap_is_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PROOFAGE_RETRY_AFTER_CAP", "5")
+    assert config().retry_after_cap == 5.0
+    assert config(retry_after_cap=9).retry_after_cap == 9.0
+    monkeypatch.setenv("PROOFAGE_RETRY_AFTER_CAP", "soon")
+    with pytest.raises(ConfigurationError, match="PROOFAGE_RETRY_AFTER_CAP"):
+        config()
+    monkeypatch.setenv("PROOFAGE_RETRY_AFTER_CAP", "nan")
+    with pytest.raises(ConfigurationError, match="retry_after_cap"):
+        config()

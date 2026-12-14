@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import email.utils
 import hashlib
 import hmac
 import json
@@ -18,7 +19,7 @@ import httpx
 import pytest
 import respx
 
-from proofage import Reason, VerificationStatus, WebhookEventType, verify_webhook
+from proofage import AsyncProofAge, Reason, VerificationStatus, WebhookEventType, verify_webhook
 from proofage._signing import (
     canonical_multipart_request,
     canonical_request,
@@ -189,6 +190,191 @@ def run_error_transport(file: dict[str, Any], case: dict[str, Any], sdk: Harness
     assert raised.value.__cause__ is cause
 
 
+# --- operations ---------------------------------------------------------------------------------
+
+
+def _download_media(client: Any, args: dict[str, str], key: str | None) -> Any:
+    if isinstance(client, AsyncProofAge):
+
+        async def consume() -> None:
+            async with client.verifications.download_media(
+                args["verification"], args["media"]
+            ) as chunks:
+                async for _ in chunks:
+                    pass
+
+        return consume()
+    with client.verifications.download_media(args["verification"], args["media"]) as chunks:
+        for _ in chunks:
+            pass
+    return None
+
+
+CALLS: dict[str, Callable[[Any, dict[str, str], str | None], Any]] = {
+    "getVerification": lambda c, a, key: c.verifications.get(a["verification"]),
+    "createVerification": lambda c, a, key: c.verifications.create(idempotency_key=key),
+    "submitVerification": lambda c, a, key: c.verifications.submit(a["verification"]),
+    "deleteWebhookSubscription": lambda c, a, key: c.webhook_subscriptions.delete(
+        a["subscription"]
+    ),
+    "erasePersonalData": lambda c, a, key: c.verifications.erase_personal_data(
+        a["verification"], reason_code="test_data"
+    ),
+    "downloadVerificationMedia": _download_media,
+}
+"""Each public operation of the fixtures as a call on either client (the async client's call
+returns an awaitable, which `Harness.call` awaits)."""
+
+
+# --- retries ------------------------------------------------------------------------------------
+
+
+def _resend_gaps(method: str, steps: list[dict[str, Any]], requests: int) -> set[int]:
+    """The request indexes that are an uncounted resend: the request after the first 401
+    `REPLAYED_REQUEST` (not on a GET) and the one after the first 401 `TIMESTAMP_OUT_OF_RANGE`
+    that carries a parseable `Date`."""
+    used: set[str] = set()
+    gaps: set[int] = set()
+    for index, step in enumerate(steps[: requests - 1]):
+        response = step.get("response")
+        if response is None or response["status"] != 401:
+            continue
+        code = json.loads(response["body"]).get("error", {}).get("code")
+        dated = any(
+            name.lower() == "date" and email.utils.parsedate_to_datetime(value) is not None
+            for name, value in response["headers"].items()
+        )
+        if code == "REPLAYED_REQUEST" and method != "GET":
+            kind = "replay"
+        elif code == "TIMESTAMP_OUT_OF_RANGE" and dated:
+            kind = "timestamp"
+        else:
+            continue
+        if kind not in used:
+            used.add(kind)
+            gaps.add(index + 1)
+    return gaps
+
+
+def run_retry_sequence(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -> None:
+    operation = file["operations"][case["operation"]]
+    config = {**file["defaults"], **case.get("config", {})}
+    steps: list[dict[str, Any]] = case["steps"]
+    requests: list[httpx.Request] = []
+    gaps: list[float] = []
+    seen_sleeps = 0.0
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal seen_sleeps
+        slept = sum(sdk.sleeps)
+        gaps.append(slept - seen_sleeps)
+        seen_sleeps = slept
+        index = len(requests)
+        requests.append(request)
+        assert index < len(steps), f"request {index + 1} has no step: the SDK made too many"
+        step = steps[index]
+        if "response" in step:
+            return fixture_response(step["response"])
+        if step.get("success"):
+            return fixture_response(operation["success"])
+        if step["transport"] == "not_sent":
+            raise httpx.ConnectError("connection refused", request=request)
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    def call(client: Any) -> Any:
+        return CALLS[case["operation"]](client, operation["args"], case.get("idempotency_key"))
+
+    options = {
+        "secret_key": file.get("secret", "vector-secret-2026"),
+        "retry_attempts": config["max_attempts"],
+        "retry_after_cap": config["retry_after_cap"],
+    }
+    outcome = case["expect"]["outcome"]
+    with respx.mock(assert_all_called=False) as router:
+        router.route().mock(side_effect=answer)
+        if outcome["result"] == "success":
+            sdk.call(call, **options)
+        else:
+            with pytest.raises(ProofAgeError) as raised:
+                sdk.call(call, **options)
+            assert_error(raised.value, {k: v for k, v in outcome.items() if k != "result"})
+
+    expect = case["expect"]
+    assert len(requests) == expect["attempts"]
+    method = operation["method"]
+    resends = _resend_gaps(method, steps, len(requests))
+    recorded = [wait for index, wait in enumerate(gaps) if index > 0 and index not in resends]
+    assert len(recorded) == len(expect["waits"]), (recorded, expect["waits"])
+    for wait, wanted in zip(recorded, expect["waits"], strict=True):
+        if wanted == "backoff":
+            assert wait > 0
+        elif method == "GET":
+            assert wait == pytest.approx(wanted)
+        else:
+            assert wanted - 1e-9 <= wait <= wanted + 1.1
+
+    previous = 0
+    for request in requests:
+        assert request.headers["X-HMAC-Signature"]
+        timestamp = int(request.headers["X-Timestamp"])
+        assert timestamp > previous, "each attempt is signed again with a later timestamp"
+        previous = timestamp
+    keys = {request.headers.get("Idempotency-Key") for request in requests}
+    if operation["keyed"]:
+        assert len(keys) == 1 and None not in keys
+        if "idempotency_key" in case:
+            assert keys == {case["idempotency_key"]}
+    else:
+        assert keys == {None}
+
+
+# --- paths --------------------------------------------------------------------------------------
+
+SENT_AS_IS = {"a UUID is sent as is", "letters, digits, hyphen and underscore are sent as is"}
+"""The ids this SDK sends: it refuses every id outside `[A-Za-z0-9_-]` (the standard allows it
+wherever a case says `may_reject`), so a loosening of `path_segment` shows up as a failure."""
+
+
+def run_path_segment(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -> None:
+    operation = file["operations"][case["operation"]]
+    retry = load("retry.json")["operations"]
+    success = retry.get(case["operation"], {}).get("success")
+    requests: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return fixture_response(success) if success else httpx.Response(200, content=b"x")
+
+    expect = case["expect"]
+    refused = False
+    with respx.mock(assert_all_called=False) as router:
+        router.route().mock(side_effect=answer)
+        try:
+            sdk.call(
+                lambda c: CALLS[case["operation"]](c, case["args"], None),
+                secret_key=file["secret"],
+                retry_attempts=1,
+            )
+        except ValueError:
+            refused = True
+    if expect.get("rejected") or (expect.get("may_reject") and refused):
+        assert refused and requests == []
+        assert expect.get("rejected") or case["name"] not in SENT_AS_IS
+        return
+    assert not refused
+    assert len(requests) == 1
+    request = requests[0]
+    assert request.method == operation["method"]
+    assert request.url.raw_path.decode("ascii") == expect["path"]
+    mac = hmac.new(
+        file["secret"].encode(),
+        f"{request.headers['X-Timestamp']}.{operation['method']}{expect['path']}".encode(),
+        hashlib.sha256,
+    )
+    assert request.headers["X-HMAC-Signature"] == mac.hexdigest()
+    assert case["name"] in SENT_AS_IS or not expect.get("may_reject"), "this SDK refuses it"
+
+
 # --- webhooks -----------------------------------------------------------------------------------
 
 
@@ -253,6 +439,8 @@ def run_webhook_sign(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -
 
 
 RUNNERS: dict[str, Runner] = {
+    "retry.sequence": run_retry_sequence,
+    "path.segment": run_path_segment,
     "webhook.verify": run_webhook_verify,
     "webhook.sign": run_webhook_sign,
     "error.response": run_error_response,
@@ -268,8 +456,6 @@ SKIPS: dict[str, str] = {}
 (`pagination.iterate`); the SDK implements all of them, so this is empty."""
 
 PENDING = {
-    "retry.sequence",
-    "path.segment",
     "pagination.iterate",
 }
 """Kinds whose runner a later task writes."""
