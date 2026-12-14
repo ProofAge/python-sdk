@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import re
 from collections.abc import Callable
@@ -17,6 +18,7 @@ import httpx
 import pytest
 import respx
 
+from proofage import Reason, VerificationStatus, WebhookEventType, verify_webhook
 from proofage._signing import (
     canonical_multipart_request,
     canonical_request,
@@ -38,6 +40,7 @@ from proofage.errors import (
     ValidationError,
     WebhookVerificationError,
 )
+from proofage.testing import sign_webhook
 
 from .conftest import API, Harness
 
@@ -186,7 +189,72 @@ def run_error_transport(file: dict[str, Any], case: dict[str, Any], sdk: Harness
     assert raised.value.__cause__ is cause
 
 
+# --- webhooks -----------------------------------------------------------------------------------
+
+
+def run_webhook_verify(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -> None:
+    expect = case["expect"]
+
+    def verify() -> Any:
+        return verify_webhook(
+            case["body"].encode("utf-8"),
+            case["headers"],
+            api_key=file["api_key"],
+            secret_key=file["secret"],
+            tolerance=case.get("tolerance", file["tolerance"]),
+            now=case["now"],
+        )
+
+    if not expect["valid"]:
+        with pytest.raises(ProofAgeError) as raised:
+            verify()
+        assert isinstance(raised.value, WebhookVerificationError)
+        assert raised.value.code == expect["code"]
+        return
+    event = verify()
+    wanted = expect["event"]
+    for name in ("verification_id", "event", "status", "reason", "delivery_id"):
+        assert getattr(event, name) == wanted[name], name
+    known = {"event": WebhookEventType, "status": VerificationStatus, "reason": Reason}
+    for name in expect.get("unknown", []):
+        value = getattr(event, name)
+        assert isinstance(value, str)
+        assert not isinstance(value, known[name])
+
+
+def run_webhook_sign(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -> None:
+    secret = file["secret"]
+    signed = sign_webhook(
+        case["payload"],
+        api_key=file["api_key"],
+        secret_key=secret,
+        timestamp=case["timestamp"],
+        delivery_id=case.get("delivery_id"),
+    )
+    assert json.loads(signed.body) == case["payload"]
+    mac = hmac.new(
+        secret.encode("utf-8"), f"{case['timestamp']}.".encode() + signed.body, hashlib.sha256
+    )
+    assert signed.headers["X-HMAC-Signature"] == mac.hexdigest()
+    assert signed.headers["X-Timestamp"] == str(case["timestamp"])
+    assert signed.headers["X-Auth-Client"] == file["api_key"]
+    delivery = signed.headers["X-ProofAge-Webhook-Delivery-Id"]
+    assert delivery
+    if "delivery_id" in case:
+        assert delivery == case["delivery_id"]
+    event = verify_webhook(
+        signed.body,
+        signed.headers,
+        api_key=file["api_key"],
+        secret_key=secret,
+        now=case["timestamp"],
+    )
+    assert event.delivery_id == delivery
+
+
 RUNNERS: dict[str, Runner] = {
+    "webhook.verify": run_webhook_verify,
+    "webhook.sign": run_webhook_sign,
     "error.response": run_error_response,
     "error.transport": run_error_transport,
     "hmac.request": run_hmac_request,
@@ -200,8 +268,6 @@ SKIPS: dict[str, str] = {}
 (`pagination.iterate`); the SDK implements all of them, so this is empty."""
 
 PENDING = {
-    "webhook.verify",
-    "webhook.sign",
     "retry.sequence",
     "path.segment",
     "pagination.iterate",

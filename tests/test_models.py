@@ -10,6 +10,7 @@ from proofage.models import (
     VerificationDocument,
     VerificationStatus,
     WebhookEvent,
+    WebhookEventType,
     WorkspaceInfo,
 )
 
@@ -201,3 +202,26 @@ def test_a_duplicate_match_may_carry_nulls() -> None:
         }
     )
     assert model.duplicate_check.duplicates[0].similarity_score is None
+
+
+def _event_payload(**extra: Any) -> dict[str, Any]:
+    return {
+        "verification_id": "v-1",
+        "status": "approved",
+        "external_id": None,
+        "external_metadata": None,
+        "reason": None,
+        "timestamp": "2026-12-01T00:00:00+00:00",
+        **extra,
+    }
+
+
+def test_an_event_without_the_event_key_is_status_updated() -> None:
+    event = WebhookEvent.model_validate(_event_payload())
+    assert event.event is WebhookEventType.STATUS_UPDATED
+    assert event.event == "status.updated"
+
+
+def test_an_explicit_null_event_is_status_updated() -> None:
+    event = WebhookEvent.model_validate(_event_payload(event=None))
+    assert event.event is WebhookEventType.STATUS_UPDATED

@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Annotated, Any, Literal, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ._enums import _ApiEnum
 from ._facts import Reason
@@ -342,9 +342,10 @@ class WebhookEvent(ProofAgeModel):
     the same on every automatic retry of one delivery, so de-duplicate on it."""
 
     verification_id: str
-    event: EventType | None = None
-    """`status.updated` or `data.updated`. None means `status.updated`: a retry of a delivery
-    created before the field existed carries no `event`. Read it before `status`."""
+    event: EventType = WebhookEventType.STATUS_UPDATED
+    """`status.updated` or `data.updated`; never None. A body without `event` (a retry of a
+    delivery created before the field existed) reads as `status.updated`. Read it before
+    `status`: `data.updated` corrects the document fields and never changes the decision."""
     status: Status
     """On `data.updated`, the current status, which a correction never changes."""
     external_id: str | None
@@ -367,3 +368,8 @@ class WebhookEvent(ProofAgeModel):
     fingerprint_signals: dict[str, Any] | None = None
     manual_moderation: ManualModeration | None = None
     delivery_id: str | None = None
+
+    @field_validator("event", mode="before")
+    @classmethod
+    def _null_event_is_status_updated(cls, value: Any) -> Any:
+        return WebhookEventType.STATUS_UPDATED if value is None else value

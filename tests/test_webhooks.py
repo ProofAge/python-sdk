@@ -309,9 +309,9 @@ def test_a_data_updated_webhook_keeps_the_status_and_names_the_changed_fields() 
     assert event.document.fields.date_of_birth == date(1988, 2, 11)
 
 
-def test_a_body_without_event_is_a_status_update_and_an_unknown_event_stays_a_string() -> None:
+def test_a_body_without_event_is_status_updated_and_an_unknown_event_stays_a_string() -> None:
     event = verify()
-    assert event.event is None
+    assert event.event is WebhookEventType.STATUS_UPDATED
     assert event.changed_fields is None
     assert verify(_signed({**_BASE, "event": "something.new"})).event == "something.new"
     assert (
@@ -448,3 +448,19 @@ def test_the_default_body_limit_is_1_mib() -> None:
     with pytest.raises(WebhookVerificationError) as caught:
         verify(body, headers(body))
     assert caught.value.code == "PAYLOAD_TOO_LARGE"
+
+
+def test_sign_webhook_defaults_to_now_and_a_fresh_delivery_id() -> None:
+    from proofage.testing import sign_webhook
+
+    payload = {**_BASE, "reason": "jürgen/ü"}
+    first = sign_webhook(payload, api_key=API_KEY, secret_key=SECRET_KEY)
+    second = sign_webhook(payload, api_key=API_KEY, secret_key=SECRET_KEY)
+    assert first.body == json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    assert "jürgen/ü".encode() in first.body
+    assert (
+        first.headers["X-ProofAge-Webhook-Delivery-Id"]
+        != second.headers["X-ProofAge-Webhook-Delivery-Id"]
+    )
+    event = verify_webhook(first.body, first.headers, api_key=API_KEY, secret_key=SECRET_KEY)
+    assert event.delivery_id == first.headers["X-ProofAge-Webhook-Delivery-Id"]

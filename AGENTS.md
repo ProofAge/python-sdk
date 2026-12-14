@@ -273,7 +273,7 @@ except WebhookVerificationError as error:
 ```
 {
   "verification_id": str,
-  "event": WebhookEventType | str | None,      # "status.updated" | "data.updated"; None = status.updated (a retry of a delivery created before the field existed)
+  "event": WebhookEventType | str,             # "status.updated" | "data.updated"; a body without it reads as status.updated
   "status": VerificationStatus | str,          # on data.updated: the current status, unchanged
   "external_id": str|None,
   "external_metadata": dict|None,
@@ -295,7 +295,7 @@ except WebhookVerificationError as error:
 }
 ```
 
-**Dispatch on `event` first.** `status.updated` (or `event is None`) is every webhook you already know:
+**Dispatch on `event` first.** `status.updated` (also what a body without `event` reads as, so `event` is never `None`) is every webhook you already know:
 the verification moved to `status`. `data.updated` means someone on the tenant's team corrected document
 fields the reader got wrong (console or MCP): `status` is the current one and a correction never changes
 it, `document` holds the corrected values and `changed_fields` names what changed. It is not a decision:
