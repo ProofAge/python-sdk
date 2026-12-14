@@ -4,6 +4,17 @@ from __future__ import annotations
 
 from ._async_client import AsyncProofAge
 from ._client import ProofAge
+from ._facts import (
+    FILTERABLE_STATUSES,
+    SUBSCRIBABLE_STATUSES,
+    Reason,
+    ReasonOutcome,
+    ReasonScope,
+    VerificationStatus,
+    is_approved,
+    is_final,
+    needs_resubmission,
+)
 from ._version import __version__
 from .errors import (
     AuthenticationError,
@@ -25,13 +36,14 @@ from .models import (
     ErasureReasonCode,
     OutcomeDocument,
     VerificationOutcome,
-    VerificationStatus,
     WebhookEvent,
     WebhookEventType,
 )
 from .webhooks import verify_webhook, verify_webhook_signature
 
 __all__ = [
+    "FILTERABLE_STATUSES",
+    "SUBSCRIBABLE_STATUSES",
     "AsyncProofAge",
     "AuthenticationError",
     "BlockFaceReasonCode",
@@ -46,6 +58,9 @@ __all__ = [
     "ProofAge",
     "ProofAgeError",
     "RateLimitError",
+    "Reason",
+    "ReasonOutcome",
+    "ReasonScope",
     "ServerError",
     "TransportError",
     "ValidationError",
@@ -55,6 +70,9 @@ __all__ = [
     "WebhookEventType",
     "WebhookVerificationError",
     "__version__",
+    "is_approved",
+    "is_final",
+    "needs_resubmission",
     "verify_webhook",
     "verify_webhook_signature",
 ]

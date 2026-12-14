@@ -10,6 +10,7 @@ from typing import Any, Literal, get_args, get_origin, get_type_hints
 import pytest
 from pydantic import BaseModel
 
+from proofage import FILTERABLE_STATUSES, SUBSCRIBABLE_STATUSES
 from proofage.models import (
     AcceptConsentResult,
     AgeEstimation,
@@ -25,7 +26,6 @@ from proofage.models import (
     VerificationDocument,
     VerificationList,
     VerificationOutcome,
-    VerificationStatus,
     WebhookSubscription,
     WebhookSubscriptionList,
     WorkspaceInfo,
@@ -315,18 +315,17 @@ def test_the_test_outcome_document_matches_the_api() -> None:
         assert list(get_args(literal)) == values
 
 
-def test_subscription_statuses_are_verification_statuses() -> None:
+def test_subscription_statuses_are_the_subscribable_ones() -> None:
     enum = request_enum("/webhook-subscriptions", "post", "statuses")
-    assert set(enum) <= {status.value for status in VerificationStatus}
+    assert enum == sorted(status.value for status in SUBSCRIBABLE_STATUSES)
 
 
 def test_list_status_filter_names_only_known_statuses() -> None:
     parameter = next(
         p for p in SPEC["paths"]["/verifications"]["get"]["parameters"] if p["name"] == "status"
     )
-    for status in VerificationStatus:
-        if status is not VerificationStatus.DOCUMENTS_REQUIRED:
-            assert f"`{status.value}`" in parameter["description"]
+    for status in FILTERABLE_STATUSES:
+        assert f"`{status.value}`" in parameter["description"]
 
 
 def test_the_reauth_block_is_described_as_the_models_have_it() -> None:

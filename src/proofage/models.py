@@ -4,10 +4,13 @@ values arrive as plain strings, so an additive API change never breaks parsing."
 from __future__ import annotations
 
 from datetime import date, datetime
-from enum import Enum
 from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from ._enums import _ApiEnum
+from ._facts import Reason
+from ._facts import VerificationStatus as VerificationStatus
 
 
 class ProofAgeModel(BaseModel):
@@ -19,31 +22,6 @@ class ProofAgeModel(BaseModel):
     """
 
     model_config = ConfigDict(extra="allow", coerce_numbers_to_str=True)
-
-
-class _ApiEnum(str, Enum):
-    """A `str` enum that prints as its API value on every Python (what 3.11's `StrEnum` does)."""
-
-    def __str__(self) -> str:
-        return str(self.value)
-
-    def __format__(self, format_spec: str) -> str:
-        return format(str(self.value), format_spec)
-
-
-class VerificationStatus(_ApiEnum):
-    """The documented statuses. `documents_required` comes from the latest attempt."""
-
-    CREATED = "created"
-    STARTED = "started"
-    SUBMITTED = "submitted"
-    RESUBMISSION_REQUESTED = "resubmission_requested"
-    APPROVED = "approved"
-    DECLINED = "declined"
-    ABANDONED = "abandoned"
-    EXPIRED = "expired"
-    REVIEW = "review"
-    DOCUMENTS_REQUIRED = "documents_required"
 
 
 class BlockFaceReasonCode(_ApiEnum):
@@ -84,6 +62,10 @@ class VerificationOutcome(_ApiEnum):
 
 Status = Annotated[VerificationStatus | str, Field(union_mode="left_to_right")]
 """A known status as the enum member, an unknown one as the raw string."""
+
+ReasonValue = Annotated[Reason | str, Field(union_mode="left_to_right")]
+"""A published reason code as the `Reason` member (it still equals its string); a retired or
+newer code as the raw string, which `Reason.lookup()` answers with None."""
 
 
 class WorkspaceInfo(ProofAgeModel):
@@ -150,7 +132,7 @@ class Verification(ProofAgeModel):
     external_metadata: dict[str, Any] | None
     redirect_url: str | None
     status: Status
-    reason: str | None
+    reason: ReasonValue | None
     duplicate_check: DuplicateCheck
     erasure: Erasure | None
     consent_accepted_at: datetime | None
@@ -367,7 +349,7 @@ class WebhookEvent(ProofAgeModel):
     """On `data.updated`, the current status, which a correction never changes."""
     external_id: str | None
     external_metadata: dict[str, Any] | None
-    reason: str | None
+    reason: ReasonValue | None
     timestamp: datetime
     document: Document | None = None
     """The object `verifications.document()` returns, without media, on every decision webhook.
