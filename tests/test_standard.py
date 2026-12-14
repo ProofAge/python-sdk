@@ -516,9 +516,6 @@ SKIPS: dict[str, str] = {}
 """Kinds of the manifest this SDK does not implement, each with its reason. A SHOULD feature only
 (`pagination.iterate`); the SDK implements all of them, so this is empty."""
 
-PENDING: set[str] = set()
-"""Kinds whose runner a later task writes."""
-
 
 def run_case(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -> None:
     """Dispatch on the case's kind; a kind the table does not know fails."""
@@ -526,8 +523,6 @@ def run_case(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -> None:
     runner = RUNNERS.get(kind) if isinstance(kind, str) else None
     if runner is not None:
         runner(file, case, sdk)
-    elif kind in PENDING:
-        pytest.skip(f"runner pending: {kind}")
     else:
         pytest.fail(f"unknown fixture kind {kind!r}")
 
@@ -642,18 +637,39 @@ def test_case_names_are_unique_within_a_kind() -> None:
 def test_the_dispatch_table_is_the_manifest_kinds_minus_the_named_skips() -> None:
     assert not set(SKIPS) - manifest_kinds()
     assert not set(RUNNERS) & set(SKIPS)
-    assert not set(RUNNERS) & PENDING
-    assert set(RUNNERS) | PENDING == manifest_kinds() - set(SKIPS)
+    assert set(RUNNERS) == manifest_kinds() - set(SKIPS)
 
 
 def test_every_case_has_a_kind_the_dispatch_table_knows() -> None:
-    table = set(RUNNERS) | PENDING
+    table = set(RUNNERS)
     assert {case["kind"] for _, _, case in all_cases()} <= table | set(SKIPS)
 
 
 def test_an_unknown_kind_fails() -> None:
     with pytest.raises(pytest.fail.Exception, match=r"unknown fixture kind 'x\.unknown-kind'"):
         run_case({}, {"kind": "x.unknown-kind", "name": "unknown kind"}, Harness("sync"))
+
+
+def test_agents_md_contains_the_shared_paragraphs() -> None:
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    for path in MANIFEST["files"]:
+        if path.startswith("shared/"):
+            text = (STANDARD / path).read_text(encoding="utf-8")
+            assert text.removesuffix("\n") in agents, path
+
+
+def test_the_standard_version_is_declared() -> None:
+    sentence = f"Implements ProofAge SDK standard v{MANIFEST['standard']}"
+    link = f"https://github.com/ProofAge/sdk-standard/tree/v{MANIFEST['standard']}"
+    for name in ("README.md", "AGENTS.md", "CLAUDE.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert sentence in text and link in text, name
+
+
+def test_the_drift_workflow_is_weekly_and_runs_the_check() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "drift.yml").read_text(encoding="utf-8")
+    assert "schedule:" in workflow and "cron:" in workflow
+    assert "scripts/sync_spec.py --check" in workflow
 
 
 def test_gitattributes_pin_the_bytes() -> None:

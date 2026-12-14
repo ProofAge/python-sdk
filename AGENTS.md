@@ -29,6 +29,7 @@ SDK's units**, so one `.env` serves both; constructor arguments are seconds as f
 | `retry_attempts` | `PROOFAGE_RETRY_ATTEMPTS` | `3` | Attempts for interactive requests |
 | `retry_delay` | `PROOFAGE_RETRY_DELAY` (**milliseconds**) | `1.0` s | Linear backoff unit; `PROOFAGE_RETRY_DELAY=1000` is one second |
 | `download_retry_attempts` | `PROOFAGE_DOWNLOAD_RETRY_ATTEMPTS` | `1` | Media downloads; only transport failures are retried |
+| `retry_after_cap` | `PROOFAGE_RETRY_AFTER_CAP` (seconds) | `60.0` | The longest `Retry-After` the client waits out (a 429, or a create's 409 `IDEMPOTENCY_KEY_IN_PROGRESS`); a longer one is raised at once. `0` never waits; a negative number or NaN raises `ConfigurationError`. In code that serves a request, lower it |
 | `http_client` | — | owned | Your `httpx.Client` / `httpx.AsyncClient`; the SDK never closes it |
 | `sdk_tokens` | — | `()` | `name/version` tokens for a package wrapping this SDK (see "SDK identification") |
 | `user_agent` | — | SDK default | Replaces the User-Agent; `X-ProofAge-Sdk` is still sent |
@@ -56,20 +57,43 @@ raw `response_body`:
 
 ```
 ProofAgeError
+├── BadRequestError         400  code IDEMPOTENCY_KEY_INVALID
 ├── AuthenticationError     401
 ├── PaymentRequiredError    402  code PAYMENT_METHOD_REQUIRED; error_data has free_verifications_remaining, trial_ends_at, trial_active
 ├── PermissionDeniedError   403  code TEST_WORKSPACE_ONLY from set_test_outcome() in a live workspace; VERIFICATION_MISMATCH from erase_personal_data()
 ├── NotFoundError           404
+├── ConflictError           409  codes IDEMPOTENCY_KEY_REUSED, VERIFICATION_PROCESSING, ERASURE_IN_PROGRESS
 ├── ValidationError         422  .errors: dict[str, list[str]]; media rejections carry .code (e.g. FACE_NOT_FOUND); also INVALID_STATUS, WEBHOOK_SUBSCRIPTION_LIMIT, VERIFICATION_NOT_FINAL, VALIDATION_ERROR
-├── RateLimitError          429  .retry_after: float | None, raised after the retries run out
+├── RateLimitError          429  .retry_after: float | None (None when the API sent none, and for REAUTH_RATE_LIMITED), raised after the retries run out or when the wait is above the cap
 ├── ServerError             5xx  code ERASURE_FAILED (503) from erase_personal_data()
-└── TransportError          no response (DNS, connection, TLS, timeout); __cause__ is the httpx exception
-ConfigurationError           raised when a client is built
-WebhookVerificationError     see "Outbound webhook"
+├── TransportError          no response (DNS, connection, TLS, timeout); __cause__ is the httpx exception
+└── WebhookVerificationError  a rejected webhook; status_code is None, http_status is the answer to send; see "Outbound webhook"
+ConfigurationError           raised when a client is built; it is not a ProofAgeError
 ```
 
-A status without its own class (such as `409` from `erase_personal_data()`) raises `ProofAgeError`
-itself; read `status_code` and `code`.
+A status without its own class (such as `408` or `418`) raises `ProofAgeError` itself; read
+`status_code` and `code`. `except WebhookVerificationError` placed before `except ProofAgeError`
+still wins around `verify_webhook`.
+
+| Kind | When | Carries |
+| --- | --- | --- |
+| bad request | 400 | error code |
+| authentication | 401 | error code |
+| payment required | 402 | error code |
+| permission | 403 | error code |
+| not found | 404 | error code |
+| conflict | 409 | error code |
+| validation | 422 | field errors, and the error code when the body has one |
+| rate limit | 429 | the wait from `Retry-After`, in seconds, or nothing when the API sent none; the error code when the body has one |
+| server | 5xx | status, and the error code when the body has one |
+| network / timeout | no HTTP response | the underlying error as its cause |
+| webhook verification | rejected webhook | reason code |
+
+Every kind, the webhook verification error included, descends from the SDK's one base error, so catching the base catches them all. A failure below HTTP is always wrapped in the network kind, with the original error kept as its cause.
+
+The error code is the API's machine-readable `code`, for example `INVALID_SIGNATURE`. The API adds codes without an SDK release: branch on the ones you know and handle the rest by kind.
+
+A 429 whose `Retry-After` is at most the cap (60 seconds by default, set in the client options) is waited out and retried by the SDK. Above the cap the rate-limit error is raised at once, carrying the wait. In code that serves a request, or in a job with a short timeout, lower the cap or catch the rate-limit error and use its wait.
 
 The API uses four error body shapes; the client reads all of them:
 
@@ -84,7 +108,7 @@ promised, an empty or non-JSON 2xx raises `ProofAgeError` (a non-JSON one almost
 
 Retries: GETs, and the two create calls (`verifications.create`, `webhook_subscriptions.create`,
 which carry an `Idempotency-Key`), retry on 408, 429, 5xx, timeouts and transport errors; a create
-also retries `409 IDEMPOTENCY_KEY_IN_PROGRESS`, waiting for `Retry-After` (up to 60 s). Every retry
+also retries `409 IDEMPOTENCY_KEY_IN_PROGRESS`, waiting for `Retry-After` (up to `retry_after_cap`, 60 s by default). Every retry
 uses the same key and a new `X-Timestamp` and signature. A non-GET request answered `401 REPLAYED_REQUEST` (a byte-identical request was signed in the same
 second, so the signature repeated; the server refuses it before anything runs) is resent **once**
 after waiting for the next whole second, with a new `X-Timestamp` and signature and the same
@@ -93,12 +117,13 @@ count against `retry_attempts`. A second `REPLAYED_REQUEST` raises `Authenticati
 **only** on 429 and on errors raised before anything was sent (`httpx.ConnectError`,
 `httpx.ConnectTimeout`) — never on 5xx or after sending began (`WriteError`, `WriteTimeout`,
 `ReadError`, `ReadTimeout`, `RemoteProtocolError`), where the server may already have created the
-verification or subscription, stored the upload, set the outcome or erased the verification. A 429 waits for `Retry-After` (seconds or an HTTP date) when present, up to 60 seconds —
-a longer one raises `RateLimitError` at once with `retry_after` set — else `retry_delay * attempt`.
+verification or subscription, stored the upload, set the outcome or erased the verification. A 429 is retried on every method, GET included: it waits for `Retry-After` (seconds or an HTTP date) when present, up to `retry_after_cap` (60 seconds by default) — a longer one raises `RateLimitError` at once with `retry_after` set — else it backs off `retry_delay * attempt`. `REAUTH_RATE_LIMITED` clears over 24 hours, so on any method it raises `RateLimitError` at once with `retry_after` `None`. `erase_personal_data()` follows the POST and DELETE rules and nothing more: retried before anything was sent and after a 429, never after a 409, a 5xx or a request that may have arrived.
 A 2xx whose body does not match the model raises `ProofAgeError` ("Unexpected response shape from
 GET /v1/..."), naming the fields but never their values.
 
 ## Auth / HMAC
+
+- Path ids are checked, not encoded: an id outside `[A-Za-z0-9_-]` (a slash, `.`, `..`, an empty string) raises `ValueError` before any request is made.
 
 - `X-API-Key`: workspace API key (plaintext; the server SHA256-hashes it).
 - `X-Timestamp`: current Unix time in seconds, sent on every request. The signature then covers
@@ -112,7 +137,7 @@ GET /v1/..."), naming the fields but never their values.
   `ConfigurationError` before sending). Within 24 hours the same key and request return the first
   response (the header `Idempotent-Replayed: true`; only responses below 500 are stored). Errors:
   `400 IDEMPOTENCY_KEY_INVALID`, `409 IDEMPOTENCY_KEY_REUSED` (the same key with a different request;
-  `ProofAgeError`, `status_code == 409`), `409 IDEMPOTENCY_KEY_IN_PROGRESS` (the first call is still
+  `ConflictError`), `409 IDEMPOTENCY_KEY_IN_PROGRESS` (the first call is still
   running, `Retry-After: 1`; the SDK waits and retries it).
 - `X-HMAC-Signature`: hex HMAC-SHA256 with the workspace secret key over a canonical string:
   - JSON / no-file requests: `METHOD + /{version}/{path} + ?query + rawJsonBody` (direct
@@ -125,7 +150,7 @@ GET /v1/..."), naming the fields but never their values.
     where `{fields}` is PHP `http_build_query(ksort($fields), '', '&', PHP_QUERY_RFC3986)` — keys
     sorted, values `rawurlencode`d (so `! ' ( ) *` are percent-encoded too). The client signs
     exactly what it sends: `None` fields are dropped, numbers are `str(n)`, booleans `"1"`/`"0"`,
-    dicts and lists compact JSON strings. Golden vectors: `tests/fixtures/hmac-vectors.json` in the
+    dicts and lists compact JSON strings. Golden vectors: `tests/sdk-standard/fixtures/hmac-vectors.json` in the
     source repository.
 
 ## Endpoints
@@ -147,7 +172,7 @@ Errors: `402` `PaymentRequiredError`; `422` `ValidationError`; `400` `IDEMPOTENC
 
 ### Face re-verification — `client.verifications.create(reference_verification_id=...)`
 Confirms that the person is the one who passed an earlier ID verification. Create the session with `reference_verification_id`: the `id` of an **approved, document-based verification of the same workspace** (a KYC, or an age verification done with a document; not an age estimation by selfie, not another re-verification). The person opens `url` and takes a selfie with the workspace's liveness check; no document is asked for. The selfie is compared 1:1 with the face of the reference verification and decided automatically: `approved` when it is the same person (ProofAge applies its own threshold, which is not exposed), `declined` with reason `reference.face.mismatch` when it is not, `declined` with `reference.unavailable` when the reference was erased or reversed in the meantime. There is no manual review of a re-verification. Liveness and anti-spoof reasons are the usual `selfie.*` ones.
-- Not billed, in live workspaces too. The request must be HMAC-signed (the client always signs). The person completes it in the hosted page only: `POST .../consent`, `.../media` and `.../submit` answer `409 REAUTH_HOSTED_ONLY` for such a session (`ProofAgeError`, `status_code == 409`), so this SDK's headless capture methods do not apply.
+- Not billed, in live workspaces too. The request must be HMAC-signed (the client always signs). The person completes it in the hosted page only: `POST .../consent`, `.../media` and `.../submit` answer `409 REAUTH_HOSTED_ONLY` for such a session (`ConflictError`), so this SDK's headless capture methods do not apply.
 - The result is in the webhook (`WebhookEvent.reauth`) and in `get()` / `list()` as `Reauth`: `{ reference_verification_id: str|None, reference_verified_at: datetime|None }`. `reference_verified_at` is when the reference was approved. Nothing of the reference's document is returned: the webhook's `document` fields are all `None`, and there is no `fingerprint_signals`. Webhook subscriptions (Zapier-style) never receive re-verifications; the workspace webhook URL does.
 - In a **test** workspace nothing is analysed: the reference need not hold a face, the session goes to `review` on submit like any test session, and `set_test_outcome()` decides it. No similarity or score is produced or returned.
 - `external_id`, `external_metadata`, `metadata` and `callback_url` work as on any session; `external_id` is yours and is not compared with the reference's.
@@ -248,11 +273,12 @@ Every `verification_id`, `media_id` and `subscription_id` must be a ProofAge id 
 
 ## Enums
 
-- `status` (`VerificationStatus`): `created`, `started`, `submitted`, `resubmission_requested`, `approved`, `declined`, `abandoned`, `expired`, `review`, or `documents_required` (the last is surfaced from the latest attempt's state, not a verification status). Open: an unknown value arrives as `str`.
+- `status` (`VerificationStatus`, generated from the API spec): `created`, `started`, `submitted`, `resubmission_requested`, `approved`, `declined`, `abandoned`, `expired`, `review`, or `documents_required` (the last is surfaced from the latest attempt's state, not a verification status). Open: an unknown value arrives as `str`.
+- Status helpers: `is_final(status)`, `is_approved(status)` and `needs_resubmission(status)` take a member or any string (an unknown string is `False`); `VerificationStatus` members have the same as properties. `FILTERABLE_STATUSES` and `SUBSCRIBABLE_STATUSES` are the typed values `verifications.list(status=...)` and `webhook_subscriptions.create(statuses=...)` offer; the SDK never validates against them and passes any other string through unchanged, so a status added later works without a release.
 - `status` of `set_test_outcome()` (`VerificationOutcome`): `approved`, `declined`, `review`, `resubmission_requested`.
 - `reason_code` of `erase_personal_data()` (`ErasureReasonCode`): `data_subject_request` (the verified person asked for their data to be erased), `customer_request` (you are erasing it on your own initiative), `retention_policy` (your retention window elapsed), `test_data` (a test or synthetic session), `other` (explain in `reason`, which is then required).
 - `reason_code` (`BlockFaceReasonCode`): `presentation_attack` (spoof: screen, print or mask), `fraudulent_document` (forged, edited, or not a real document), `scam_or_abuse` (identity may be genuine — blocked for behaviour on your platform), `underage`, `other` (explain in `reason`). Optional over the API, mandatory in the ProofAge consoles: send it whenever a person made the decision, or the block cannot be told apart from an automated one in reporting.
-- `reason` (on `declined` / `resubmission_requested`): dotted codes from the server's reason catalog — illustrative examples: `aml.blocklist.face_match`, `document.face.mismatch`, `verification.age_threshold.failed`, and on a face re-verification `reference.face.mismatch` and `reference.unavailable`. Treat `reason` as an open string.
+- `reason` (on `declined` / `resubmission_requested`, `None` otherwise, a `resubmission_requested` without one included): a `Reason` member for every code the API publishes (generated from the spec), each with `.outcome` (`ReasonOutcome`: `declined` or `resubmission`) and `.scope` (`ReasonScope`). `Reason.lookup(code)` returns `None` for an unknown code or `None`. A retired code, or one added after this release, arrives as a plain `str`: handle it, do not assert. Members equal their strings.
 
 ## Outbound webhook (ProofAge → your `callback_url` / workspace webhook URL / webhook subscription)
 
@@ -260,7 +286,15 @@ Headers: `X-Auth-Client` (api key), `X-Timestamp` (unix seconds), `X-HMAC-Signat
 (= hex HMAC-SHA256 of `{timestamp}.{rawJsonBody}` with the active secret key, or for a webhook
 subscription the secret key that created it while that key exists),
 `X-ProofAge-Webhook-Delivery-Id` (the same on every automatic retry of one delivery, a new one on a
-manual resend — de-duplicate on it).
+manual resend).
+
+The signature proves the request came from ProofAge and was not altered. The timestamp window (5 minutes by default) means a captured request cannot be sent again after it. Never skip the check.
+
+Inside the window a captured request still verifies. Two things close that gap: apply status changes idempotently (a status you already hold changes nothing), and, if you want the gap closed completely, remember the signatures you accepted for the length of the window and refuse a repeat.
+
+ProofAge retries a delivery your endpoint did not accept, and signs every retry again with a new timestamp, so a retry carries a different signature. The delivery ID stays the same across automatic retries (a manual resend gets a new one): de-duplicate ProofAge's retries on it. It is not covered by the signature, so it is no defence against a replay.
+
+`proofage.testing.sign_webhook(payload, *, api_key, secret_key, timestamp=None, delivery_id=None)` → `SignedWebhook(body: bytes, headers: dict)` builds a signed request (body, `X-HMAC-Signature`, `X-Timestamp`, `X-Auth-Client`, `X-ProofAge-Webhook-Delivery-Id`) to test your handler without ProofAge; it signs the exact bytes it returns.
 
 ```python
 from proofage import WebhookVerificationError, verify_webhook
@@ -307,8 +341,7 @@ the verification moved to `status`. `data.updated` means someone on the tenant's
 fields the reader got wrong (console or MCP): `status` is the current one and a correction never changes
 it, `document` holds the corrected values and `changed_fields` names what changed. It is not a decision:
 update the stored document fields and leave the verification's status alone. A handler that ignores
-`event` sees what looks like a resend of the same status, which it must tolerate anyway (de-duplicate on
-`delivery_id`, make applying a status idempotent). Compare with `==` (`event.event == WebhookEventType.DATA_UPDATED`):
+`event` sees what looks like a resend of the same status, which it must tolerate anyway (make applying a status idempotent). Compare with `==` (`event.event == WebhookEventType.DATA_UPDATED`):
 an event added later arrives as a plain string.
 
 ## Framework integrations
@@ -340,3 +373,5 @@ and `User-Agent: ProofAge-Python/{version} (Python {x.y.z})` unless you pass `us
 This contract is drift-tested against `openapi.json` by `tests/test_api_contract.py`, so it stays
 aligned with the API. Maintainers refreshing it after an API change: see the checklist for
 carrying an API change to every client, `.ai/guidelines/api-changes.md` in the ProofAge app repo.
+
+Implements ProofAge SDK standard v1 (https://github.com/ProofAge/sdk-standard/tree/v1). The standard's fixtures, schemas, shared paragraphs and manifest are vendored in `tests/sdk-standard/` by `scripts/sync_spec.py` and run by `tests/test_standard.py`; the generated `src/proofage/_facts.py` comes from `openapi.json` through `scripts/generate_facts.py`.

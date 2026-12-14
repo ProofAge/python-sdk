@@ -168,3 +168,26 @@ def test_latest_standard_tag_is_the_highest_number() -> None:
     assert sync.latest_standard_tag(lines) == "v10"
     assert sync.latest_standard_tag("") is None
     assert sync.latest_standard_tag(f"{'a' * 40}\trefs/tags/nightly\n") is None
+
+
+def test_the_check_skips_the_standard_while_no_tag_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = tmp_path / "spec.json"
+    spec.write_bytes(sync.DESTINATION.read_bytes())
+    monkeypatch.delenv("PROOFAGE_STANDARD_SRC", raising=False)
+    monkeypatch.setattr(sync, "SOURCE", str(spec))
+    monkeypatch.setattr(sync, "remote_tags", lambda: "")
+    assert sync.run_check() == 0
+    assert "No released standard tag yet" in capsys.readouterr().out
+
+
+def test_the_check_fails_when_the_tags_cannot_be_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken() -> str:
+        raise OSError("offline")
+
+    monkeypatch.delenv("PROOFAGE_STANDARD_SRC", raising=False)
+    monkeypatch.setattr(sync, "remote_tags", broken)
+    assert sync.run_check() == 1

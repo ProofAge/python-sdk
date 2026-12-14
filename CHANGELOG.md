@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The project follows
 [Semantic Versioning](https://semver.org/); while the version is 0.x, a minor
 release may change the API and a patch release never does.
 
+## Unreleased
+
+- **Added:** `Reason`, `ReasonOutcome`, `ReasonScope` and `Reason.lookup()`: every published reason
+  code with its outcome and scope, generated from the API spec.
+- **Added:** `is_final`, `is_approved`, `needs_resubmission` (functions, and properties of
+  `VerificationStatus`); `FILTERABLE_STATUSES`, `SUBSCRIBABLE_STATUSES`.
+- **Added:** `verifications.iterate()` on both clients.
+- **Added:** `proofage.testing.sign_webhook()` builds a signed webhook for tests.
+- **Added:** `retry_after_cap=` (or `PROOFAGE_RETRY_AFTER_CAP`) sets the longest `Retry-After` the
+  client waits for (60 s as before). `0` never waits.
+- **Added:** `BadRequestError` (400) and `ConflictError` (409). Both extend `ProofAgeError`, so
+  existing handlers keep working; a handler that tested `type(error) is ProofAgeError` for a 409
+  must change.
+- **Changed:** `WebhookVerificationError` extends `ProofAgeError`. An `except ProofAgeError` around
+  `verify_webhook` now catches it: put `except WebhookVerificationError` first.
+- **Changed:** `WebhookEvent.event` is `status.updated` when the body has no `event`; it is no
+  longer `None`.
+- **Changed:** `reason` on `Verification` and `WebhookEvent` is a `Reason` member for a published
+  code (it still equals its string) and a plain string otherwise.
+- **Changed:** a 429 without `Retry-After` is retried with backoff on every method (it already
+  was), and `REAUTH_RATE_LIMITED` is raised at once with `retry_after` `None`, also when the response
+  carries a `Retry-After`.
+- **Changed:** the bundled `openapi.json` is refreshed; the SDK implements ProofAge SDK standard v1.
+
 ## 0.17.0 — 2026-12-11
 
 - **Added:** `set_test_outcome(..., document=)` chooses values of the test document (name, date of

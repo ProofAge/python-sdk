@@ -1,5 +1,7 @@
 # Working in this repo
 
+Implements ProofAge SDK standard v1 (https://github.com/ProofAge/sdk-standard/tree/v1).
+
 ## Releasing
 
 Take the next version from PyPI, never from `git tag`:
@@ -15,15 +17,19 @@ Steps: edit `src/proofage/_version.py` and the CHANGELOG heading → commit
 The API change checklist for every client lives in `.ai/guidelines/api-changes.md` in the app repo (`ProofAge/web-app`). Here:
 `uv run python scripts/sync_spec.py` (reads `https://docs.proofage.net/openapi.json`; set
 `PROOFAGE_OPENAPI_SRC` to the docs checkout's `openapi.json` for a spec that is not published yet),
-then make
+then `uv run python scripts/generate_facts.py` (the reason and status types in
+`src/proofage/_facts.py`), then make
 `tests/test_api_contract.py` pass by updating `OPERATIONS`, the resource methods, the models
 and `AGENTS.md` together. `AGENTS.md` ships in the wheel; this file does not.
 
-## HMAC vectors
+## Standard fixtures
 
-`tests/fixtures/hmac-vectors.json` is a verbatim copy of `resources/hmac-vectors.json` from
-`proofage/php-sdk`, the file the app also runs through its real middleware. Refresh it by
-copying when that file changes; never edit it by hand.
+`tests/sdk-standard/` (fixtures, schemas, shared paragraphs, `manifest.json`) is vendored by
+`scripts/sync_spec.py` from ProofAge/sdk-standard at the tag in `STANDARD_TAG`; never edit it by
+hand. Set `PROOFAGE_STANDARD_SRC` to a local checkout of the standard for a version that is not
+tagged yet. `tests/test_standard.py` runs every case; a failing case means the standard or the SDK
+is wrong, so never bend a fixture to the SDK. `python3 scripts/sync_spec.py --check` is what the
+weekly drift workflow runs.
 
 ## Supported Python versions
 

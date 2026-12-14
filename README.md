@@ -5,6 +5,8 @@ gives you a sync and an async client for every `/v1` endpoint, typed Pydantic mo
 and webhook verification — enough to go from `pip install` to a verified result in a few minutes,
 from a backend, a Telegram bot or an AI agent.
 
+Implements ProofAge SDK standard v1 (https://github.com/ProofAge/sdk-standard/tree/v1).
+
 ## Install
 
 ```bash
@@ -132,7 +134,7 @@ on every automatic retry.
 Read `event.event` before `event.status`. It is `status.updated` for a decision, and `data.updated`
 when someone on your team corrected document fields the reader got wrong: the status is then the
 current one, unchanged, `event.document` has the corrected values and `event.changed_fields` the names
-of the fields that changed. A body without `event` (a retry of an older delivery) is `status.updated`.
+of the fields that changed. A body without `event` (a retry of an older delivery) is `status.updated`, so `event.event` is never `None`.
 
 ```python
 from proofage import WebhookEventType
@@ -141,6 +143,29 @@ if event.event == WebhookEventType.DATA_UPDATED:
     ...  # refresh the stored document fields; this is not a new decision
 elif event.status == VerificationStatus.APPROVED:
     ...
+```
+
+### Testing your handler
+
+`proofage.testing.sign_webhook()` builds a signed webhook request, so you can test your handler
+without ProofAge. It signs the exact bytes it returns as the body:
+
+```python
+from proofage.testing import sign_webhook
+
+signed = sign_webhook(
+    {
+        "verification_id": "v-1",
+        "status": "approved",
+        "external_id": None,
+        "external_metadata": None,
+        "reason": None,
+        "timestamp": "2026-12-01T00:00:00+00:00",
+    },
+    api_key="pk_test_...",
+    secret_key="sk_test_...",
+)
+# POST signed.body with signed.headers to your endpoint
 ```
 
 Runnable examples live in [`examples/`](https://github.com/ProofAge/python-sdk/tree/main/examples):
@@ -164,6 +189,15 @@ while True:
     if page.next_cursor is None:
         break
     cursor = page.next_cursor
+```
+
+`verifications.iterate()` does the loop for you, with the same filters (`limit` is the page size).
+It is a generator, and an async generator on `AsyncProofAge` (`async for`); a page is fetched only
+when the loop asks for an item past the current one:
+
+```python
+for verification in client.verifications.iterate(status="approved", limit=100):
+    print(verification.id)
 ```
 
 ## Webhook subscriptions (Zapier and other REST hooks)
@@ -274,6 +308,14 @@ if event.status == VerificationStatus.APPROVED:
     ...
 ```
 
+`is_final()`, `is_approved()` and `needs_resubmission()` take a status (a member or a string; an
+unknown one is `False`), and `FILTERABLE_STATUSES` / `SUBSCRIBABLE_STATUSES` list the statuses the
+list filter and webhook subscriptions offer; any other string is passed through unchanged.
+
+`verification.reason` and `event.reason` are a `Reason` member for every code the API publishes,
+with `.outcome` and `.scope`, and a plain string for a retired or newer code:
+`Reason.lookup(code)` returns `None` for it. Handle it; do not assert.
+
 Unknown fields are kept too, in `model.model_extra`; `model.model_dump(mode="json")` gives a plain
 dict.
 
@@ -294,9 +336,11 @@ except ProofAgeError as error:
     print(error.status_code, error.code, error.message)
 ```
 
-`AuthenticationError` (401), `PaymentRequiredError` (402), `PermissionDeniedError` (403),
-`NotFoundError` (404), `ValidationError` (422), `RateLimitError` (429), `ServerError` (5xx) and
-`TransportError` (no response) all extend `ProofAgeError`. `ConfigurationError` is raised when a
+`BadRequestError` (400), `AuthenticationError` (401), `PaymentRequiredError` (402),
+`PermissionDeniedError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError`
+(422), `RateLimitError` (429), `ServerError` (5xx), `TransportError` (no response) and
+`WebhookVerificationError` (a rejected webhook) all extend `ProofAgeError`; put
+`except WebhookVerificationError` before `except ProofAgeError` around `verify_webhook`. `ConfigurationError` is raised when a
 client is built with missing or invalid settings. A response whose shape this SDK version does not
 recognise raises `ProofAgeError` naming the fields (never their values).
 
@@ -312,6 +356,7 @@ recognise raises `ProofAgeError` naming the fields (never their values).
 | `retry_attempts` | `PROOFAGE_RETRY_ATTEMPTS` | `3` |
 | `retry_delay` | `PROOFAGE_RETRY_DELAY` (**milliseconds**) | `1.0` seconds |
 | `download_retry_attempts` | `PROOFAGE_DOWNLOAD_RETRY_ATTEMPTS` | `1` |
+| `retry_after_cap` | `PROOFAGE_RETRY_AFTER_CAP` (seconds) | `60.0` |
 | `http_client` | — | an owned `httpx` client |
 
 The environment variables use the same names and units as the ProofAge Laravel and PHP SDKs, so
@@ -386,9 +431,12 @@ use `AsyncProofAge` as above.
   resends the request once (same key, outside `retry_attempts`). Fix the host's clock anyway.
 - Any other POST or DELETE is retried only on 429 and when the connection never opened. It is never
   retried on a 5xx or once sending began, because the server may already have acted on it.
-- A 429 waits for its `Retry-After`, up to 60 seconds; a longer `Retry-After` raises `RateLimitError`
-  at once (with `retry_after` set) instead of blocking your thread. Otherwise the wait grows by
-  `retry_delay` per attempt.
+- A 429 is retried on every method. It waits for its `Retry-After`, up to `retry_after_cap` (60
+  seconds by default); a longer `Retry-After` raises `RateLimitError` at once (with `retry_after`
+  set) instead of blocking your thread. Without `Retry-After` the wait grows by `retry_delay` per
+  attempt. In code that serves a request, or a job with a short timeout, lower the cap
+  (`ProofAge(retry_after_cap=5)`) or catch `RateLimitError` and use `error.retry_after`.
+  `REAUTH_RATE_LIMITED` clears over 24 hours and is always raised at once, with `retry_after` `None`.
 - Media downloads never retry an HTTP status, except the one-shot clock-skew correction above; run them from a queue and let its backoff wait.
 
 ## Media

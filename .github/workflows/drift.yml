@@ -1,0 +1,22 @@
+name: Drift
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    name: Spec and standard are current
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      # Compares the bundled spec with docs.proofage.net and the vendored manifest.json with the
+      # highest released v<N> tag of ProofAge/sdk-standard (found with `git ls-remote --tags`,
+      # compared as a number, never main). While no tag exists the standard is skipped with a
+      # message; the spec is still compared.
+      - run: python3 scripts/sync_spec.py --check
