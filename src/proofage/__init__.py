@@ -18,7 +18,9 @@ from ._facts import (
 from ._version import __version__
 from .errors import (
     AuthenticationError,
+    BadRequestError,
     ConfigurationError,
+    ConflictError,
     NotFoundError,
     PaymentRequiredError,
     PermissionDeniedError,
@@ -46,8 +48,10 @@ __all__ = [
     "SUBSCRIBABLE_STATUSES",
     "AsyncProofAge",
     "AuthenticationError",
+    "BadRequestError",
     "BlockFaceReasonCode",
     "ConfigurationError",
+    "ConflictError",
     "DocumentGender",
     "DocumentResultType",
     "ErasureReasonCode",

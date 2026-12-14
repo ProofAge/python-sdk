@@ -29,6 +29,10 @@ class ProofAgeError(Exception):
         self.response_body = response_body
 
 
+class BadRequestError(ProofAgeError):
+    """400: the request was malformed, for example an invalid `Idempotency-Key`."""
+
+
 class AuthenticationError(ProofAgeError):
     """401: the API key or the request signature was not accepted."""
 
@@ -43,6 +47,11 @@ class PermissionDeniedError(ProofAgeError):
 
 class NotFoundError(ProofAgeError):
     """404: no such resource."""
+
+
+class ConflictError(ProofAgeError):
+    """409: the request conflicts with the state of a resource or an earlier call, for example a
+    reused `Idempotency-Key` or a verification that is still processing."""
 
 
 class ValidationError(ProofAgeError):
@@ -103,11 +112,13 @@ class ConfigurationError(Exception):
     """Missing or invalid configuration, raised when a client is built."""
 
 
-class WebhookVerificationError(Exception):
-    """An inbound webhook failed verification; `code` says which check."""
+class WebhookVerificationError(ProofAgeError):
+    """An inbound webhook failed verification; `code` says which check.
+
+    It has no HTTP status of its own (`status_code` is None): `http_status` is the status to
+    answer the sender with.
+    """
 
     def __init__(self, code: str, message: str, http_status: int = 401) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
+        super().__init__(message, code=code)
         self.http_status = http_status

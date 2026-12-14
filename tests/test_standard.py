@@ -13,7 +13,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+import respx
 
 from proofage._signing import (
     canonical_multipart_request,
@@ -22,8 +24,22 @@ from proofage._signing import (
     timestamped_canonical,
     webhook_signature,
 )
+from proofage.errors import (
+    AuthenticationError,
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    PaymentRequiredError,
+    PermissionDeniedError,
+    ProofAgeError,
+    RateLimitError,
+    ServerError,
+    TransportError,
+    ValidationError,
+    WebhookVerificationError,
+)
 
-from .conftest import Harness
+from .conftest import API, Harness
 
 ROOT = Path(__file__).resolve().parent.parent
 STANDARD = Path(__file__).resolve().parent / "sdk-standard"
@@ -98,7 +114,81 @@ def run_hmac_webhook(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -
         )
 
 
+# --- errors -------------------------------------------------------------------------------------
+
+ERROR_KINDS: dict[str, type[ProofAgeError]] = {
+    "bad_request": BadRequestError,
+    "authentication": AuthenticationError,
+    "payment_required": PaymentRequiredError,
+    "permission": PermissionDeniedError,
+    "not_found": NotFoundError,
+    "conflict": ConflictError,
+    "validation": ValidationError,
+    "rate_limit": RateLimitError,
+    "server": ServerError,
+    "network": TransportError,
+    "webhook_verification": WebhookVerificationError,
+    "base": ProofAgeError,
+}
+
+
+def assert_error(error: BaseException, expect: dict[str, Any]) -> None:
+    """The error is of the expected kind, descends from the base, and carries the expected
+    status and code; `retry_after` and `field_errors` are compared only when the key is present."""
+    kind = ERROR_KINDS[expect["error_kind"]]
+    assert isinstance(error, kind), f"{type(error).__name__} is not a {kind.__name__}"
+    assert isinstance(error, ProofAgeError)
+    if expect["error_kind"] == "base":
+        assert type(error) is ProofAgeError
+    assert error.status_code == expect.get("status")
+    if "code" in expect:
+        assert error.code == expect["code"]
+    if "retry_after" in expect:
+        assert isinstance(error, RateLimitError)
+        assert error.retry_after == expect["retry_after"]
+    if "field_errors" in expect:
+        assert isinstance(error, ValidationError)
+        assert error.errors == expect["field_errors"]
+
+
+def fixture_response(response: dict[str, Any]) -> httpx.Response:
+    return httpx.Response(
+        response["status"], headers=response["headers"], content=response["body"].encode("utf-8")
+    )
+
+
+def run_error_response(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -> None:
+    assert file["operation"] == "getVerification"
+    verification = file["args"]["verification"]
+    with respx.mock(base_url=API, assert_all_called=False) as router:
+        route = router.get(f"/verifications/{verification}").mock(
+            return_value=fixture_response(case["response"])
+        )
+        with pytest.raises(ProofAgeError) as raised:
+            sdk.call(lambda c: c.verifications.get(verification), retry_attempts=1)
+        assert route.call_count == 1
+    assert_error(raised.value, case["expect"])
+
+
+def run_error_transport(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -> None:
+    assert file["operation"] == "getVerification"
+    verification = file["args"]["verification"]
+    cause: Exception = (
+        httpx.ConnectError("connection refused")
+        if case["transport"] == "not_sent"
+        else httpx.ReadTimeout("timed out")
+    )
+    with respx.mock(base_url=API, assert_all_called=False) as router:
+        router.get(f"/verifications/{verification}").mock(side_effect=cause)
+        with pytest.raises(ProofAgeError) as raised:
+            sdk.call(lambda c: c.verifications.get(verification), retry_attempts=1)
+    assert_error(raised.value, case["expect"])
+    assert raised.value.__cause__ is cause
+
+
 RUNNERS: dict[str, Runner] = {
+    "error.response": run_error_response,
+    "error.transport": run_error_transport,
     "hmac.request": run_hmac_request,
     "hmac.multipart": run_hmac_request,
     "hmac.timestamped": run_hmac_timestamped,
@@ -110,8 +200,6 @@ SKIPS: dict[str, str] = {}
 (`pagination.iterate`); the SDK implements all of them, so this is empty."""
 
 PENDING = {
-    "error.response",
-    "error.transport",
     "webhook.verify",
     "webhook.sign",
     "retry.sequence",
@@ -267,11 +355,26 @@ def test_gitattributes_pin_the_bytes() -> None:
         assert line in lines
 
 
-def _case_id(item: tuple[str, dict[str, Any], dict[str, Any]]) -> str:
+Item = tuple[str, dict[str, Any], dict[str, Any]]
+PURE_PREFIXES = ("hmac.", "webhook.")
+"""Kinds that call no client run once; every other kind runs on the sync and async clients."""
+
+
+def _case_id(item: Item) -> str:
     return f"{item[0]}:{item[2]['kind']}:{item[2]['name']}"
 
 
-@pytest.mark.parametrize("item", all_cases(), ids=_case_id)
-def test_case(item: tuple[str, dict[str, Any], dict[str, Any]]) -> None:
+def _is_pure(item: Item) -> bool:
+    return item[2]["kind"].startswith(PURE_PREFIXES)
+
+
+@pytest.mark.parametrize("item", [i for i in all_cases() if _is_pure(i)], ids=_case_id)
+def test_case(item: Item) -> None:
     _file, data, case = item
     run_case(data, case, Harness("sync"))
+
+
+@pytest.mark.parametrize("item", [i for i in all_cases() if not _is_pure(i)], ids=_case_id)
+def test_client_case(item: Item, sdk: Harness) -> None:
+    _file, data, case = item
+    run_case(data, case, sdk)

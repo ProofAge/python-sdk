@@ -7,6 +7,9 @@ import pytest
 from proofage._transport import decode_success, error_for_response
 from proofage.errors import (
     AuthenticationError,
+    BadRequestError,
+    ConfigurationError,
+    ConflictError,
     NotFoundError,
     PaymentRequiredError,
     PermissionDeniedError,
@@ -14,6 +17,7 @@ from proofage.errors import (
     RateLimitError,
     ServerError,
     ValidationError,
+    WebhookVerificationError,
 )
 
 
@@ -85,9 +89,43 @@ def test_empty_error_body() -> None:
     assert error_for_response(500, "").message == "HTTP 500"
 
 
+def test_400_and_409_have_their_own_classes() -> None:
+    body = '{"error":{"code":"IDEMPOTENCY_KEY_INVALID","message":"x"}}'
+    bad_request = error_for_response(400, body)
+    assert type(bad_request) is BadRequestError
+    assert bad_request.code == "IDEMPOTENCY_KEY_INVALID"
+    conflict = error_for_response(409, '{"error":{"code":"IDEMPOTENCY_KEY_REUSED","message":"x"}}')
+    assert type(conflict) is ConflictError
+    assert conflict.code == "IDEMPOTENCY_KEY_REUSED"
+    assert conflict.status_code == 409
+
+
 def test_other_statuses_are_plain_proofage_errors() -> None:
-    error = error_for_response(409, json.dumps({"message": "Conflict"}))
-    assert type(error) is ProofAgeError
+    for status in (408, 418):
+        error = error_for_response(status, json.dumps({"message": "Other"}))
+        assert type(error) is ProofAgeError
+        assert error.status_code == status
+
+
+def test_webhook_error_is_a_proofage_error_and_keeps_its_fields() -> None:
+    error = WebhookVerificationError("INVALID_SIGNATURE", "bad", 401)
+    assert isinstance(error, ProofAgeError)
+    assert (error.code, error.message, error.http_status, error.status_code, str(error)) == (
+        "INVALID_SIGNATURE",
+        "bad",
+        401,
+        None,
+        "bad",
+    )
+    assert WebhookVerificationError("X", "y").http_status == 401
+    try:
+        raise error
+    except WebhookVerificationError as caught:
+        assert caught is error
+
+
+def test_configuration_error_stays_outside_the_base() -> None:
+    assert not issubclass(ConfigurationError, ProofAgeError)
 
 
 def test_success_json_is_decoded() -> None:

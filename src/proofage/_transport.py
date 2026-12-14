@@ -33,7 +33,9 @@ from ._signing import (
 )
 from .errors import (
     AuthenticationError,
+    BadRequestError,
     ConfigurationError,
+    ConflictError,
     NotFoundError,
     PaymentRequiredError,
     PermissionDeniedError,
@@ -44,10 +46,12 @@ from .errors import (
 )
 
 _STATUS_ERRORS: dict[int, type[ProofAgeError]] = {
+    400: BadRequestError,
     401: AuthenticationError,
     402: PaymentRequiredError,
     403: PermissionDeniedError,
     404: NotFoundError,
+    409: ConflictError,
 }
 
 
