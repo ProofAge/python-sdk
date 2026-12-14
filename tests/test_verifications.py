@@ -12,7 +12,7 @@ import httpx
 import pytest
 import respx
 
-from proofage import ProofAge
+from proofage import AsyncProofAge, ProofAge
 from proofage.errors import (
     NotFoundError,
     PermissionDeniedError,
@@ -682,3 +682,77 @@ def test_upload_warns_about_the_widget_fields(
     api.post(f"/verifications/{VID}/media").respond(200)
     with pytest.warns(DeprecationWarning, match=re.escape(named)):
         sdk.call(lambda c: c.verifications.upload_media(VID, file=b"x", **kwargs))
+
+
+def _page(ids: list[str], cursor: str | None) -> dict[str, Any]:
+    return {"data": [{**GET_PAYLOAD, "id": i} for i in ids], "next_cursor": cursor}
+
+
+def _collect(client: Any) -> Any:
+    if isinstance(client, AsyncProofAge):
+
+        async def go() -> list[str]:
+            return [v.id async for v in client.verifications.iterate()]
+
+        return go()
+    return [v.id for v in client.verifications.iterate()]
+
+
+def test_iterate_continues_past_an_empty_page_that_has_a_cursor(
+    sdk: Harness, api: respx.MockRouter
+) -> None:
+    route = api.get("/verifications").mock(
+        side_effect=[
+            httpx.Response(200, json=_page([], "c1")),
+            httpx.Response(200, json=_page(["a", "b"], None)),
+        ]
+    )
+    assert sdk.call(_collect) == ["a", "b"]
+    assert route.call_count == 2
+    assert route.calls.last.request.url.query == b"cursor=c1"
+
+
+def test_iterate_raises_the_error_of_a_later_page_after_yielding_the_first(
+    sdk: Harness, api: respx.MockRouter
+) -> None:
+    api.get("/verifications").mock(
+        side_effect=[
+            httpx.Response(200, json=_page(["a", "b"], "c1")),
+            httpx.Response(404, json={"message": "Gone"}),
+        ]
+    )
+    seen: list[str] = []
+
+    def consume(client: Any) -> Any:
+        if isinstance(client, AsyncProofAge):
+
+            async def go() -> None:
+                async for v in client.verifications.iterate():
+                    seen.append(v.id)
+
+            return go()
+        for v in client.verifications.iterate():
+            seen.append(v.id)
+        return None
+
+    with pytest.raises(NotFoundError):
+        sdk.call(consume)
+    assert seen == ["a", "b"]
+
+
+def test_iterate_fetches_lazily(api: respx.MockRouter) -> None:
+    route = api.get("/verifications").mock(
+        side_effect=[
+            httpx.Response(200, json=_page(["a"], "c1")),
+            httpx.Response(200, json=_page(["b"], None)),
+        ]
+    )
+    with ProofAge(api_key=API_KEY, secret_key=SECRET_KEY, base_url="https://api.test") as client:
+        items = client.verifications.iterate(status="approved", limit=1)
+        assert route.call_count == 0
+        assert next(items).id == "a"
+        assert route.call_count == 1
+        assert next(items).id == "b"
+        assert route.call_count == 2
+        assert list(items) == []
+        assert route.call_count == 2

@@ -173,6 +173,13 @@ while True:
     cursor = page.next_cursor
 ```
 
+`client.verifications.iterate(*, status=None, external_id=None, limit=None, cursor=None)` does that loop for you: a generator of `Verification` (`async for` on `AsyncProofAge`, where it is an async generator, not awaited). It takes the filters of `list()`; `limit` is the page size, not a total, so stop with `break` or `itertools.islice`. A page is fetched only when the loop asks for an item past the current one, and an API error raises from the iterator.
+
+```python
+for verification in client.verifications.iterate(status="approved", limit=100):
+    ...
+```
+
 ### GET /verifications/{verification} — `client.verifications.get(verification_id)` → `Verification`
 Request: none.
 Response: same as create **without** `url`.

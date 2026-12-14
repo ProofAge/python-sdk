@@ -144,6 +144,28 @@ class Verifications:
         }
         return self._client._get_model("verifications", VerificationList, query)
 
+    def iterate(
+        self,
+        *,
+        status: VerificationStatus | str | Sequence[VerificationStatus | str] | None = None,
+        external_id: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Iterator[Verification]:
+        """Every verification that matches, newest first, across pages.
+
+        Takes the filters of `list()`; `limit` is the page size, not a total, so stop with
+        `break` or `itertools.islice`. A page is fetched only when the loop asks for an item past
+        the current one, `cursor` starts after that page, and an API error raises from the
+        iterator after the items before it were yielded.
+        """
+        while True:
+            page = self.list(status=status, external_id=external_id, limit=limit, cursor=cursor)
+            yield from page.data
+            if page.next_cursor is None:
+                return
+            cursor = page.next_cursor
+
     def accept_consent(
         self,
         verification_id: str,
@@ -424,6 +446,25 @@ class AsyncVerifications:
             "cursor": cursor,
         }
         return await self._client._get_model("verifications", VerificationList, query)
+
+    async def iterate(
+        self,
+        *,
+        status: VerificationStatus | str | Sequence[VerificationStatus | str] | None = None,
+        external_id: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> AsyncIterator[Verification]:
+        """Every verification that matches, across pages: use `async for` (see the sync twin)."""
+        while True:
+            page = await self.list(
+                status=status, external_id=external_id, limit=limit, cursor=cursor
+            )
+            for verification in page.data:
+                yield verification
+            if page.next_cursor is None:
+                return
+            cursor = page.next_cursor
 
     async def accept_consent(
         self,

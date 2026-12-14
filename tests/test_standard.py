@@ -9,11 +9,14 @@ import base64
 import email.utils
 import hashlib
 import hmac
+import itertools
 import json
 import re
 from collections.abc import Callable
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -328,6 +331,63 @@ def run_retry_sequence(file: dict[str, Any], case: dict[str, Any], sdk: Harness)
         assert keys == {None}
 
 
+# --- pagination ---------------------------------------------------------------------------------
+
+
+def _decoded_query(request: httpx.Request) -> dict[str, str]:
+    """The query as the fixtures write it: percent-decoded, `+` literal (not form decoding)."""
+    query = request.url.query.decode("ascii")
+    pairs = (part.partition("=") for part in query.split("&") if part)
+    return {unquote(name): unquote(value) for name, _, value in pairs}
+
+
+def run_pagination_iterate(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -> None:
+    assert file["operation"] == "listVerifications"
+    params: dict[str, Any] = dict(case["params"])
+    if "limit" in params:
+        params["limit"] = int(params["limit"])
+    take: int | None = case["take"]
+    requests: list[httpx.Request] = []
+
+    def page(index: int) -> httpx.Response:
+        item = case["pages"][index]
+        data = [{**file["item_template"], "id": identifier} for identifier in item["ids"]]
+        return httpx.Response(
+            200, content=json.dumps({"data": data, "next_cursor": item["next_cursor"]}).encode()
+        )
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert len(requests) < len(case["pages"]), "the SDK asked for a page that is not there"
+        requests.append(request)
+        return page(len(requests) - 1)
+
+    def consume(client: Any) -> Any:
+        if isinstance(client, AsyncProofAge):
+
+            async def collect() -> list[str]:
+                found: list[str] = []
+                async with aclosing(client.verifications.iterate(**params)) as items:
+                    async for verification in items:
+                        found.append(verification.id)
+                        if take is not None and len(found) >= take:
+                            break
+                return found
+
+            return collect()
+        items = client.verifications.iterate(**params)
+        return [v.id for v in (items if take is None else itertools.islice(items, take))]
+
+    with respx.mock(assert_all_called=False) as router:
+        router.route().mock(side_effect=answer)
+        found = sdk.call(consume)
+    assert found == case["expect"]["ids"]
+    assert len(requests) == len(case["expect"]["queries"])
+    for request, wanted in zip(requests, case["expect"]["queries"], strict=True):
+        assert request.method == "GET"
+        assert request.url.path == "/v1/verifications"
+        assert _decoded_query(request) == wanted
+
+
 # --- paths --------------------------------------------------------------------------------------
 
 SENT_AS_IS = {"a UUID is sent as is", "letters, digits, hyphen and underscore are sent as is"}
@@ -439,6 +499,7 @@ def run_webhook_sign(file: dict[str, Any], case: dict[str, Any], sdk: Harness) -
 
 
 RUNNERS: dict[str, Runner] = {
+    "pagination.iterate": run_pagination_iterate,
     "retry.sequence": run_retry_sequence,
     "path.segment": run_path_segment,
     "webhook.verify": run_webhook_verify,
@@ -455,9 +516,7 @@ SKIPS: dict[str, str] = {}
 """Kinds of the manifest this SDK does not implement, each with its reason. A SHOULD feature only
 (`pagination.iterate`); the SDK implements all of them, so this is empty."""
 
-PENDING = {
-    "pagination.iterate",
-}
+PENDING: set[str] = set()
 """Kinds whose runner a later task writes."""
 
 

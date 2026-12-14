@@ -76,6 +76,13 @@ OPERATIONS: dict[str, Operation] = {
         VerificationList,
         query=("status", "external_id", "limit", "cursor"),
     ),
+    "verifications.iterate": Operation(
+        "GET",
+        "/verifications",
+        (),
+        VerificationList,
+        query=("status", "external_id", "limit", "cursor"),
+    ),
     "verifications.get": Operation("GET", "/verifications/{verification}", (), Verification),
     "verifications.accept_consent": Operation(
         "POST",
@@ -238,6 +245,7 @@ def test_response_models_match_the_spec_where_it_describes_them() -> None:
         "verifications.erase_personal_data",
         "verifications.estimation",
         "verifications.get",
+        "verifications.iterate",
         "verifications.list",
         "verifications.set_test_outcome",
         "webhook_subscriptions.create",
