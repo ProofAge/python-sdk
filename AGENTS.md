@@ -29,7 +29,7 @@ SDK's units**, so one `.env` serves both; constructor arguments are seconds as f
 | `retry_attempts` | `PROOFAGE_RETRY_ATTEMPTS` | `3` | Attempts for interactive requests |
 | `retry_delay` | `PROOFAGE_RETRY_DELAY` (**milliseconds**) | `1.0` s | Linear backoff unit; `PROOFAGE_RETRY_DELAY=1000` is one second |
 | `download_retry_attempts` | `PROOFAGE_DOWNLOAD_RETRY_ATTEMPTS` | `1` | Media downloads; only transport failures are retried |
-| `retry_after_cap` | `PROOFAGE_RETRY_AFTER_CAP` (seconds) | `60.0` | The longest `Retry-After` the client waits out (a 429, or a create's 409 `IDEMPOTENCY_KEY_IN_PROGRESS`); a longer one is raised at once. `0` never waits; a negative number or NaN raises `ConfigurationError`. In code that serves a request, lower it |
+| `retry_after_cap` | `PROOFAGE_RETRY_AFTER_CAP` (seconds) | `60.0` | The longest `Retry-After` the client waits out (a 429, or a create's 409 `IDEMPOTENCY_KEY_IN_PROGRESS`); a longer one is raised at once. With `0`, a `Retry-After` above 0 is raised at once, a 429 without `Retry-After` still backs off, and `Retry-After: 0` is retried; a negative number or NaN raises `ConfigurationError`. In code that serves a request, lower it |
 | `http_client` | — | owned | Your `httpx.Client` / `httpx.AsyncClient`; the SDK never closes it |
 | `sdk_tokens` | — | `()` | `name/version` tokens for a package wrapping this SDK (see "SDK identification") |
 | `user_agent` | — | SDK default | Replaces the User-Agent; `X-ProofAge-Sdk` is still sent |

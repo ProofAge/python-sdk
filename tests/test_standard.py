@@ -534,15 +534,16 @@ def schema_errors(
     schema: dict[str, Any], value: Any, root: dict[str, Any], where: str = "$"
 ) -> list[str]:
     """The subset of JSON Schema the standard's schemas use."""
+    problems: list[str] = []
     if "$ref" in schema:
         target: Any = root
         for part in schema["$ref"].removeprefix("#/").split("/"):
             target = target[part]
-        return schema_errors(target, value, root, where)
+        problems += schema_errors(target, value, root, where)
     if "oneOf" in schema:
         matching = [s for s in schema["oneOf"] if not schema_errors(s, value, root, where)]
-        return [] if len(matching) == 1 else [f"{where}: matches {len(matching)} of oneOf"]
-    problems: list[str] = []
+        if len(matching) != 1:
+            problems.append(f"{where}: matches {len(matching)} of oneOf")
     kind = schema.get("type")
     checks: dict[str, Callable[[Any], bool]] = {
         "object": lambda v: isinstance(v, dict),
@@ -556,7 +557,7 @@ def schema_errors(
     if kind is not None:
         kinds = kind if isinstance(kind, list) else [kind]
         if not any(checks[k](value) for k in kinds):
-            return [f"{where}: expected {kind}"]
+            return [*problems, f"{where}: expected {kind}"]
     if "const" in schema and value != schema["const"]:
         problems.append(f"{where}: expected {schema['const']!r}")
     if "enum" in schema and value not in schema["enum"]:
@@ -590,6 +591,20 @@ def schema_errors(
             elif schema.get("additionalProperties") is False:
                 problems.append(f"{where}: unexpected {name}")
     return problems
+
+
+def test_the_schema_validator_checks_the_keywords_next_to_oneof_and_ref() -> None:
+    schema = {
+        "oneOf": [{"type": "string"}, {"type": "integer"}],
+        "minLength": 3,
+        "$defs": {"n": {"type": "string"}},
+    }
+    assert schema_errors(schema, "abc", schema) == []
+    assert schema_errors(schema, "ab", schema) == ["$: too short"]
+    assert schema_errors(schema, 1.5, schema)
+    ref = {"$ref": "#/$defs/n", "minLength": 2, "$defs": {"n": {"type": "string"}}}
+    assert schema_errors(ref, "x", ref) == ["$: too short"]
+    assert schema_errors(ref, "xy", ref) == []
 
 
 def read_schema(name: str) -> dict[str, Any]:
@@ -662,18 +677,28 @@ def test_the_standard_version_is_declared() -> None:
     sentence = f"Implements ProofAge SDK standard v{MANIFEST['standard']}"
     link = f"https://github.com/ProofAge/sdk-standard/tree/v{MANIFEST['standard']}"
     for name in ("README.md", "AGENTS.md", "CLAUDE.md"):
+        if not (ROOT / name).exists():
+            # CLAUDE.md is not in the sdist, whose own test run has to pass.
+            assert name == "CLAUDE.md", f"{name} must ship"
+            continue
         text = (ROOT / name).read_text(encoding="utf-8")
         assert sentence in text and link in text, name
 
 
 def test_the_drift_workflow_is_weekly_and_runs_the_check() -> None:
-    workflow = (ROOT / ".github" / "workflows" / "drift.yml").read_text(encoding="utf-8")
+    path = ROOT / ".github" / "workflows" / "drift.yml"
+    if not path.exists():
+        pytest.skip(".github is not in the sdist")
+    workflow = path.read_text(encoding="utf-8")
     assert "schedule:" in workflow and "cron:" in workflow
     assert "scripts/sync_spec.py --check" in workflow
 
 
 def test_gitattributes_pin_the_bytes() -> None:
-    lines = (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+    path = ROOT / ".gitattributes"
+    if not path.exists():
+        pytest.skip(".gitattributes is not in the sdist")
+    lines = path.read_text(encoding="utf-8").splitlines()
     for line in (
         "tests/sdk-standard/** -text",
         "AGENTS.md text eol=lf",

@@ -14,16 +14,21 @@ release may change the API and a patch release never does.
 - **Added:** `verifications.iterate()` on both clients.
 - **Added:** `proofage.testing.sign_webhook()` builds a signed webhook for tests.
 - **Added:** `retry_after_cap=` (or `PROOFAGE_RETRY_AFTER_CAP`) sets the longest `Retry-After` the
-  client waits for (60 s as before). `0` never waits.
+  client waits for (60 s as before). With `0` a `Retry-After` above 0 is raised at once, a 429
+  without `Retry-After` still backs off, and `Retry-After: 0` is retried.
 - **Added:** `BadRequestError` (400) and `ConflictError` (409). Both extend `ProofAgeError`, so
-  existing handlers keep working; a handler that tested `type(error) is ProofAgeError` for a 409
-  must change.
+  existing handlers keep working; a handler that tested `type(error) is ProofAgeError` for a 400
+  or a 409 must change.
 - **Changed:** `WebhookVerificationError` extends `ProofAgeError`. An `except ProofAgeError` around
   `verify_webhook` now catches it: put `except WebhookVerificationError` first.
 - **Changed:** `WebhookEvent.event` is `status.updated` when the body has no `event`; it is no
-  longer `None`.
+  longer `None`. `WebhookEvent.model_dump_json()` now emits `"event":"status.updated"` for a
+  body that had no `event`.
 - **Changed:** `reason` on `Verification` and `WebhookEvent` is a `Reason` member for a published
-  code (it still equals its string) and a plain string otherwise.
+  code and a plain string otherwise. A member still equals its string, hashes like it and
+  serialises the same (`==`, dict keys, `json.dumps`, f-strings and `model_dump(mode="json")` are
+  unchanged), but `repr()` shows the member, `type(x) is str` is false for a published code, and
+  `model_dump()` in Python mode returns the member instead of a `str`.
 - **Changed:** a 429 without `Retry-After` is retried with backoff on every method (it already
   was), and `REAUTH_RATE_LIMITED` is raised at once with `retry_after` `None`, also when the response
   carries a `Retry-After`.
