@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import email.utils
+from collections.abc import AsyncIterator, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -168,3 +169,66 @@ def test_download_raises_when_the_skew_resend_fails_too(api: respx.MockRouter, k
         _skewed_client_calls(api, kind, [skewed, skewed])
     assert raised.value.code == "TIMESTAMP_OUT_OF_RANGE"
     assert len(api.calls) == 2
+
+
+class FailingStream(httpx.SyncByteStream, httpx.AsyncByteStream):
+    """One good chunk, then the given error while the caller is reading the body."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield b"part"
+        raise self.error
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b"part"
+        raise self.error
+
+
+def stream_errors() -> list[Exception]:
+    return [
+        httpx.ReadError("connection reset"),
+        httpx.RemoteProtocolError("peer closed"),
+        httpx.DecodingError("bad gzip"),
+    ]
+
+
+@pytest.mark.parametrize("error", stream_errors(), ids=lambda e: type(e).__name__)
+def test_a_sync_stream_failure_is_a_transport_error_with_its_cause(
+    api: respx.MockRouter, error: Exception
+) -> None:
+    api.get(MEDIA).respond(200, stream=FailingStream(error))
+    with (
+        ProofAge(**KW) as client,
+        client.verifications.download_media(VID, "m-1") as chunks,
+        pytest.raises(TransportError) as raised,
+    ):
+        list(chunks)
+    assert raised.value.__cause__ is error
+
+
+@pytest.mark.parametrize("error", stream_errors(), ids=lambda e: type(e).__name__)
+def test_an_async_stream_failure_is_a_transport_error_with_its_cause(
+    api: respx.MockRouter, error: Exception
+) -> None:
+    api.get(MEDIA).respond(200, stream=FailingStream(error))
+
+    async def main() -> None:
+        async with (
+            AsyncProofAge(**KW) as client,
+            client.verifications.download_media(VID, "m-1") as chunks,
+        ):
+            [chunk async for chunk in chunks]
+
+    with pytest.raises(TransportError) as raised:
+        asyncio.run(main())
+    assert raised.value.__cause__ is error
+
+
+def test_a_failed_stream_leaves_no_file_behind(tmp_path: Path, api: respx.MockRouter) -> None:
+    api.get(MEDIA).respond(200, stream=FailingStream(httpx.DecodingError("bad gzip")))
+    target = tmp_path / "out.jpg"
+    with ProofAge(**KW) as client, pytest.raises(TransportError):
+        client.verifications.download_media_to(VID, "m-1", target)
+    assert list(tmp_path.iterdir()) == []

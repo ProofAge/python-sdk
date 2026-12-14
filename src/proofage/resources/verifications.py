@@ -64,6 +64,11 @@ def _open_part(target: Path) -> tuple[BinaryIO, str]:
         raise
 
 
+_STREAM_ERRORS = (httpx.TransportError, httpx.DecodingError)
+"""What reading a download body can raise: a transport failure, or a body that cannot be decoded.
+Both surface as `TransportError` with the httpx error as `__cause__`."""
+
+
 class Verifications:
     """Verification sessions: create one, read its outcome, act on it."""
 
@@ -343,7 +348,7 @@ class Verifications:
             def chunks() -> Iterator[bytes]:
                 try:
                     yield from response.iter_bytes()
-                except httpx.TransportError as exc:
+                except _STREAM_ERRORS as exc:
                     raise TransportError(f"Download interrupted: {exc}") from exc
 
             yield chunks()
@@ -631,7 +636,7 @@ class AsyncVerifications:
                 try:
                     async for chunk in response.aiter_bytes():
                         yield chunk
-                except httpx.TransportError as exc:
+                except _STREAM_ERRORS as exc:
                     raise TransportError(f"Download interrupted: {exc}") from exc
 
             yield chunks()
